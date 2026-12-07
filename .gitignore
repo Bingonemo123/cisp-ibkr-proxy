@@ -1,0 +1,10 @@
+.env
+secrets/
+certs/
+data/
+.venv/
+mutants/
+__pycache__/
+.pytest_cache/
+.hypothesis/
+.coverage

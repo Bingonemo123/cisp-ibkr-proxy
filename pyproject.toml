@@ -1,0 +1,15 @@
+[project]
+name = "cisp-ibkr-proxy"
+version = "0.1.0"
+description = "Lets only the allowed orders reach one IBKR account"
+requires-python = ">=3.12"
+dependencies = ["ib_async==2.1.0"]
+
+[tool.pytest.ini_options]
+pythonpath = [".", "tests"]
+testpaths = ["tests"]
+
+[tool.mutmut]
+source_paths = ["cisp_ibkr_proxy/rules.py", "cisp_ibkr_proxy/book.py"]
+pytest_add_cli_args_test_selection = ["tests/"]
+also_copy = ["cisp_ibkr_proxy/", "tests/", "pyproject.toml"]

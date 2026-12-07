@@ -1,0 +1,35 @@
+# IB Gateway logged in to the account, and the proxy in front of it.  Only the proxy's port 8443 is published;
+# the gateway's API is reachable only from the proxy, on this compose network.
+services:
+  ib-gateway:
+    image: ghcr.io/gnzsnz/ib-gateway:10.50.1g
+    restart: always
+    environment:
+      TWS_USERID: ${TWS_USERID}
+      TWS_PASSWORD_FILE: /run/secrets/ib_password
+      TRADING_MODE: ${TRADING_MODE:-paper}
+      READ_ONLY_API: "no"
+      TIME_ZONE: America/New_York
+      TWOFA_TIMEOUT_ACTION: restart
+      RELOGIN_AFTER_TWOFA_TIMEOUT: "yes"
+      AUTO_RESTART_TIME: "11:59 PM"
+    secrets: [ib_password]
+
+  proxy:
+    image: ghcr.io/bingonemo123/cisp-ibkr-proxy:v0.1.0
+    build: .
+    restart: always
+    depends_on: [ib-gateway]
+    env_file: .env
+    environment:
+      IB_HOST: ib-gateway
+      IB_PORT: ${IB_PORT:-4004}        # 4004 = the gateway's paper API, 4003 = live
+    ports:
+      - "8443:8443"
+    volumes:
+      - ./certs:/certs:ro
+      - ./data:/data
+
+secrets:
+  ib_password:
+    file: ./secrets/ib_password.txt

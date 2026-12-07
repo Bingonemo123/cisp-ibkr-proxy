@@ -1,0 +1,114 @@
+# CISP IBKR proxy
+
+The proxy runs next to IB Gateway on the account holder's server. It holds the only connection to the account and
+lets through only the orders listed below. The CISP strategy server connects to the proxy over mutual TLS and never
+holds the IBKR login.
+
+```
+CISP strategy server ──TLS (both sides show a certificate)──> proxy ──> IB Gateway ──> IBKR account
+                       market data never travels this way
+```
+
+## What the proxy allows
+
+- **Opening orders:** a credit spread on SPX weekly options (SPXW) that expire today. It must sell one option and buy
+  one further from the money, of the same type and quantity, as a DAY limit order. It is also refused unless all of
+  these hold:
+  - the time is inside an opening window (default 13:29:30–13:32:00 and 13:59:30–14:02:00, New York time);
+  - the closing-only switch is off;
+  - the order is at most `MAX_CONTRACTS` contracts;
+  - today's opens together could lose at most `DAY_CAP` (default 15 %) of the account's net liquidation value when the
+    proxy first sees it that day, and stay within the optional `LOSS_BUDGET`.
+
+  An opening order still working at the end of a window is cancelled by the proxy (the cancel is sent again until
+  IBKR confirms it).
+- **Closing orders:** an order that reverses a spread the proxy let through, either the whole spread (paying at most
+  the spread's width) or a buy-back of the option it sold. The proxy allows these at any time, because refusing a
+  close would leave a losing position open.
+- **Reading:** the account's positions and account values, the orders and executions of the proxy's own API client
+  (not those of TWS or another program on the same login), and contract descriptions.
+
+The proxy never forwards the strategy's order as it came. It sends a new order made only of the fields it checked:
+action, quantity, limit price, DAY, the account, the legs and an order reference. Every other field of an IBKR order
+(algorithms, conditions, routing options, linked orders) keeps its default.
+
+Everything else is refused. That includes other products, market orders, naked options, other accounts, market data,
+and any other API request. IBKR's API cannot move money, so neither can the proxy.
+
+The rules are in [cisp_ibkr_proxy/rules.py](cisp_ibkr_proxy/rules.py) (about 220 lines). [SECURITY.md](SECURITY.md) lists what
+a compromised strategy server could still do, and the order in which to read the code.
+
+## Setup (about 15 minutes)
+
+You need Docker with the compose plugin, and TCP 8443 open to the strategy server's address only. Docker publishes
+ports past the host's own firewall (ufw, firewalld), so a rule there does not protect the port. Use the cloud
+provider's firewall, or Docker's `DOCKER-USER` chain:
+
+```sh
+sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 8443 ! -s STRATEGY-SERVER-IP -j DROP
+```
+
+1. Get the code:
+
+   ```sh
+   git clone https://github.com/bingonemo123/cisp-ibkr-proxy && cd cisp-ibkr-proxy
+   ```
+
+2. Make the proxy's certificate and send `certs/proxy.pem` to CISP. It is public, so email is fine. Keep
+   `certs/proxy.key` on this server. Put the `strategy.pem` you receive from CISP into `certs/`.
+
+   ```sh
+   ./make-cert.sh proxy
+   sudo chown 10001 certs/proxy.key
+   ```
+
+3. Settings and password:
+
+   ```sh
+   cp .env.example .env          # fill in TWS_USERID, ACCOUNT, MAX_CONTRACTS
+   mkdir -p secrets data && sudo chown 10001 data
+   printf '%s' 'YOUR-IBKR-PASSWORD' > secrets/ib_password.txt && chmod 600 secrets/ib_password.txt
+   ```
+
+4. Start, then check. `check` connects once and prints the account, its net liquidation value and today's limits. It
+   places nothing.
+
+   ```sh
+   docker compose up -d
+   docker compose run --rm proxy check
+   ```
+
+   A live account asks for IBKR's two-factor approval on your phone at the first login and about once a week after
+   that.
+
+## Day to day
+
+| What | How |
+| --- | --- |
+| See what the proxy did | `docker compose logs -f proxy`, or `data/proxy.jsonl` (one JSON line per event; every refused order is a `REFUSED` line with the reason) |
+| Stop new positions, keep closes | `touch data/closing-only` (remove the file to allow opens again) |
+| Stop everything | `docker compose down`. Orders already working stay at IBKR; cancel them in TWS or the IBKR app if you want them gone. |
+| Update | `git pull && docker compose pull && docker compose up -d` |
+
+## For CISP: connecting the strategy side
+
+```python
+from cisp_ibkr_proxy.client import make_remote_ib
+ib = make_remote_ib('strategy.pem', 'strategy.key', 'proxy.pem')
+await ib.connectAsync('proxy-host', 8443, clientId=45)   # the same CLIENT_ID as the proxy's .env
+```
+
+`ib` is an ordinary ib_async `IB`. Requests the proxy does not offer raise `PermissionError`. A refused new order
+arrives as error 10901 (the trade is Cancelled). A refused change to a working order arrives as error 321, and the
+order stays live. A session may make about 10 requests a second (bursts of 30); faster requests wait.
+
+## Tests
+
+```sh
+pip install -r requirements.txt pytest hypothesis mutmut && pytest && mutmut run
+```
+
+The tests cover the rules, the book, the wire format, and the whole path: a real ib_async client, mutual TLS, the
+proxy and a fake IB Gateway. A property test sends thousands of random order flows through the rules and the book.
+Mutation testing (`mutmut`) changes the rules and the book one small edit at a time and checks that a test fails
+each time.
