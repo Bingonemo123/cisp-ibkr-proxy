@@ -11,9 +11,10 @@ import pytest
 
 from cisp_ibkr_proxy import server, wire
 from cisp_ibkr_proxy.client import tls_context
-from cisp_ibkr_proxy.proxy import BLOCK, INTERNAL, REFUSED, REFUSED_CHANGE
-from fake import CLIENT_ID, OTHER_ACCOUNT, Stack, make_certs
-from helpers import ACCOUNT, bag, combo_close, entry, lmt, single, single_close
+from cisp_ibkr_proxy.proxy import INTERNAL, REFUSED, REFUSED_CHANGE, SLACK
+from cisp_ibkr_proxy import proxy as proxy_module
+from fake import CLIENT_ID, OTHER_ACCOUNT, Exchange, Stack, details as fake_details, make_certs
+from helpers import ACCOUNT, OPTIONS, bag, combo_close, entry, lmt, single, single_close
 
 
 @pytest.fixture(scope='session')
@@ -49,7 +50,7 @@ def test_login_looks_like_a_gateway_with_one_account(certs):
             assert all(p.account == ACCOUNT for p in s.ib.positions())        # the other account's -50 never arrives
             assert ('reqAccountUpdates', True, ACCOUNT) in s.gw.requests
             assert all(r[2] == ACCOUNT for r in s.gw.sent('reqExecutions')[1:])  # forced to the account
-            assert s.gw.seq >= s.ib.client._reqIdSeq + BLOCK - 10               # the block is the strategy's
+            assert s.proxy.first_id == s.gw.seq - 1                           # IBKR's next id, handed over
     run(body())
 
 
@@ -90,7 +91,7 @@ def test_a_new_login_replaces_the_old_one(certs):
             ib2 = await s.strategy()
             await s.settle()
             assert lost and not s.ib.isConnected() and ib2.isConnected()
-            assert ib2.client._reqIdSeq > first + BLOCK - 100           # a fresh block above the old one
+            assert ib2.client._reqIdSeq > first                         # ids go on above the old session's
             ib2.disconnect()
     run(body())
 
@@ -500,9 +501,8 @@ def test_the_gateway_gets_a_fresh_order_with_only_the_checked_fields(certs):
         async with Stack(certs) as s:
             c, o = entry(5000, 4990, 1, 3.5)
             o.orderRef = 'cw|2026-12-08|1|SPX|entry'
-            for k, v in dict(discretionaryAmt=2.0, ocaGroup='g', algoStrategy='Adaptive', outsideRth=True,
-                             faGroup='all', parentId=5, advancedErrorOverride='8229', goodAfterTime='20261208 13:31',
-                             smartComboRoutingParams=[ia.TagValue('NonGuaranteed', '1')]).items():
+            for k, v in dict(discretionaryAmt=2.0, outsideRth=True, faGroup='all', advancedErrorOverride='8229',
+                             hidden=True, smartComboRoutingParams=[ia.TagValue('NonGuaranteed', '1')]).items():
                 setattr(o, k, v)
             c.comboLegsDescrip = 'x'
             c.deltaNeutralContract = ia.DeltaNeutralContract(conId=1, delta=0.5, price=1.0)
@@ -516,7 +516,7 @@ def test_the_gateway_gets_a_fresh_order_with_only_the_checked_fields(certs):
             assert t.orderStatus.status == 'Submitted'                      # the strategy's own trade still matches
             s.gw.fill(oid, 1, -3.5)
             await s.settle()
-            u = s.ib.placeOrder(single(5000), lmt('BUY', 1, 2.0, ocaGroup='g', transmit=True))
+            u = s.ib.placeOrder(single(5000), lmt('BUY', 1, 2.0, outsideRth=True, transmit=True))
             await s.settle()
             assert asdict(s.gw.sent('placeOrder')[1][2]) == asdict(
                 ia.Contract(secType='OPT', conId=5000, exchange='SMART', currency='USD'))
@@ -530,7 +530,7 @@ def test_a_nul_character_ends_the_session_before_anything_is_sent(certs):
             r, w = await raw(s)
             c, o = entry(5000, 4990, 1, 3.5)
             o.orderRef = 'cw\x0020|1'
-            w.write(wire.dumps({'op': 'placeOrder', 'args': wire.enc([s.proxy.ids.start, c, o])}))
+            w.write(wire.dumps({'op': 'placeOrder', 'args': wire.enc([s.proxy.first_id, c, o])}))
             await s.settle()
             assert 'NUL' in s.logged('strategy_disconnected')[-1]['why'] and not s.gw.sent('placeOrder')
     run(body())
@@ -573,13 +573,13 @@ def test_a_repriced_open_never_counts_less_than_before(certs):
 def test_order_ids_outside_the_sessions_block_are_refused(certs):
     async def body():
         async with Stack(certs) as s:
-            for oid in (s.proxy.ids.start - 1, s.proxy.ids.stop, INTERNAL):
+            bad = (s.proxy.first_id - 1, s.proxy.high + SLACK + 1, INTERNAL)
+            for oid in bad:
                 await s.proxy.handle('placeOrder', [oid, *entry(5000, 4990, 1, 3.5)])
             await s.settle()
             assert not s.gw.sent('placeOrder')
             assert [f['reason'] for f in s.logged('REFUSED')] == [
-                f'order id {oid} is not one handed to this session'
-                for oid in (s.proxy.ids.start - 1, s.proxy.ids.stop, INTERNAL)]
+                f'order id {oid} is not one this session may use next' for oid in bad]
     run(body())
 
 
@@ -671,6 +671,7 @@ def test_rebuild_reads_only_todays_executions(certs):
             ex = s.ex
         for _, e in ex.executions:
             e.time = datetime.datetime(2026, 12, 7, 18, 30, tzinfo=datetime.UTC)
+        ex.positions.clear()                                                    # yesterday's options have expired
         async with Stack(certs, exchange=ex) as s2:
             assert s2.proxy.book.open == {} and s2.proxy.book.recs == {}
     run(body())
@@ -721,4 +722,198 @@ def test_a_net_liquidation_that_is_not_a_number_refuses_every_open(certs):
             t = s.ib.placeOrder(*entry(5000, 4990, 1, 3.5))
             await s.settle()
             assert s.proxy.nlv() is None and t.orderStatus.status == 'Cancelled'
+    run(body())
+
+
+@pytest.mark.parametrize('field,value', [('whatIf', True), ('transmit', False), ('parentId', 5), ('ocaGroup', 'g'),
+                                         ('algoStrategy', 'Adaptive'), ('goodTillDate', '20261208 16:00:00'),
+                                         ('conditions', [ia.PriceCondition(price=1.0, conId=5000, exch='SMART')])])
+def test_fields_whose_loss_would_change_the_order_are_refused_not_dropped(certs, field, value):
+    async def body():
+        async with Stack(certs) as s:
+            c, o = entry(5000, 4990, 1, 3.5)
+            setattr(o, field, value)
+            await s.proxy.handle('placeOrder', [s.proxy.first_id, c, o])
+            await s.settle()
+            assert not s.gw.sent('placeOrder') and s.logged('REFUSED')[-1]['reason'].startswith(f'{field} is not')
+    run(body())
+
+
+# ---------------------------------------------------------------- second adversarial review
+def test_a_buy_back_may_not_pay_more_than_the_spreads_width(certs):
+    async def body():
+        async with Stack(certs) as s:
+            await opened(s, credit=9.9)
+            t = s.ib.placeOrder(*single_close(5000, 1, 9999.0))
+            u = s.ib.placeOrder(*single_close(5000, 1, 10.0))
+            await s.settle()
+            assert t.orderStatus.status == 'Cancelled' and u.orderStatus.status == 'Submitted'
+            assert [r[3].lmtPrice for r in s.gw.sent('placeOrder')] == [-9.9, 10.0]
+    run(body())
+
+
+def test_logins_share_one_pace(certs):
+    async def body():
+        async with Stack(certs) as s:
+            loop = asyncio.get_running_loop()
+            t0 = loop.time()
+            for _ in range(8):                               # 80 tokens of logins on top of the strategy's own
+                await raw(s)
+            assert loop.time() - t0 >= 1.5
+    run(body())
+
+
+def test_ids_only_go_up_one_step_at_a_time(certs):
+    async def body():
+        async with Stack(certs) as s:
+            h = s.proxy.high
+            await s.proxy.handle('placeOrder', [h + 5, *entry(5000, 4990, 1, 3.5)])
+            await s.proxy.handle('placeOrder', [h + 3, *entry(5100, 5110, 1, 2.0)])               # below the last
+            await s.proxy.handle('placeOrder', [h + 6 + SLACK, *entry(5100, 5110, 1, 2.0)])       # too far up
+            await s.proxy.handle('reqExecutions', [h + 6 + SLACK, ia.ExecutionFilter()])          # nor a request
+            await s.proxy.handle('reqExecutions', [h + 5 + SLACK, ia.ExecutionFilter()])
+            await s.proxy.handle('placeOrder', [h + 5 + 2 * SLACK, *entry(5100, 5110, 1, 2.0)])
+            await s.settle()
+            assert [r[1] for r in s.gw.sent('placeOrder')] == [h + 5, h + 5 + 2 * SLACK]
+            assert s.gw.sent('reqExecutions')[-1][1] == h + 5 + SLACK
+            ib2 = await s.strategy()
+            assert s.proxy.first_id == h + 6 + 2 * SLACK and ib2.client._reqIdSeq >= h + 6 + 2 * SLACK
+            for _ in range(SLACK + 1):                                      # ids taken that never reached the proxy
+                ib2.client.getReqId()
+            t = ib2.placeOrder(*combo_close(5000, 4990, 1, 1.0))
+            await s.settle()
+            assert t.orderStatus.status == 'Cancelled'
+    run(body())
+
+
+def test_the_same_new_order_id_from_two_connections_is_judged_once(certs):
+    async def body():
+        async with Stack(certs) as s:
+            s.gw.lookup_delay = 0.1
+            oid = s.proxy.high + 1
+            a = asyncio.create_task(s.proxy.handle('placeOrder', [oid, bag((5100, 'SELL'), (5110, 'BUY')),
+                                                                  lmt('BUY', 1, -9.95)]))
+            await asyncio.sleep(0.01)
+            await s.proxy.handle('placeOrder', [oid, *entry(5000, 4990, 5, 0.5)])
+            await a
+            await s.settle(0.2)
+            assert [r[1] for r in s.gw.sent('placeOrder')] == [oid]
+            assert s.proxy.book.recs[oid].pair == (5100, 5110)
+            assert s.logged('REFUSED')[-1]['reason'] == 'a change to a working order may move only its price'
+    run(body())
+
+
+def test_a_start_with_positions_the_book_does_not_explain_is_refused(certs):
+    async def body():
+        ex = Exchange()
+        ex.positions = {5000: -2, 4990: 2}                  # e.g. the executions request timed out
+        s = Stack(certs, exchange=ex)
+        with pytest.raises(RuntimeError, match=r'do not explain.*5000: \(-2.0, 0\)'):
+            await s.start_proxy()
+        assert not s.proxy.ready()
+    run(body())
+
+
+@pytest.mark.parametrize('status', ['Inactive', None])
+def test_an_order_ibkr_rejects_frees_its_reservation(certs, status):
+    async def body():
+        async with Stack(certs) as s:
+            await opened(s)
+            c = s.ib.placeOrder(*combo_close(5000, 4990, 1, 1.0))
+            await s.settle()
+            s.gw.reject(c.order.orderId, status=status)
+            await s.settle()
+            assert s.gw.sent('cancelOrder') == [('cancelOrder', c.order.orderId)]
+            assert s.proxy.book.recs[c.order.orderId].done
+            again = s.ib.placeOrder(*combo_close(5000, 4990, 1, 1.0))
+            await s.settle()
+            assert again.orderStatus.status == 'Submitted'
+            o = s.ib.placeOrder(*entry(5100, 5110, 1, 2.0))
+            await s.settle()
+            s.gw.reject(o.order.orderId, status=status)
+            await s.settle()
+            assert s.proxy.book.committed() == 650                         # the rejected open no longer counts
+    run(body())
+
+
+def test_a_close_of_options_closed_by_hand_is_refused(certs, monkeypatch):
+    monkeypatch.setattr(proxy_module, 'POSITION_WAIT', 0.3)
+
+    async def body():
+        async with Stack(certs) as s:
+            await opened(s)
+            s.gw.manual_close(5000, 1)
+            s.gw.manual_close(4990, -1)
+            await s.settle()
+            c = s.ib.placeOrder(*combo_close(5000, 4990, 1, 1.0))
+            await s.settle(0.5)
+            assert c.orderStatus.status == 'Cancelled' and len(s.gw.sent('placeOrder')) == 1
+            assert 'close them by hand' in s.logged('REFUSED')[-1]['reason']
+    run(body())
+
+
+def test_a_close_waits_for_a_lagging_position_report(certs):
+    async def body():
+        async with Stack(certs) as s:
+            t = s.ib.placeOrder(*entry(5000, 4990, 1, 3.5))
+            await s.settle()
+            later = s.gw.later
+            s.gw.later = lambda name, *a: None if name == 'position' else later(name, *a)   # reports held back
+            s.gw.fill(t.order.orderId, 1, -3.5)
+            s.gw.later = later
+            await s.settle()
+            c = s.ib.placeOrder(*combo_close(5000, 4990, 1, 1.0))
+            await asyncio.sleep(0.3)
+            for con_id in (5000, 4990):
+                s.gw.later('position', ACCOUNT, fake_details(OPTIONS[con_id]).contract,
+                           float(s.ex.positions[con_id]), 100.0)
+            await s.settle(0.3)
+            assert c.orderStatus.status == 'Submitted'
+    run(body())
+
+
+def test_strategy_subscriptions_and_lookups_reach_the_gateway_only_in_plain_form(certs):
+    async def body():
+        async with Stack(certs) as s:
+            await s.proxy.handle('reqAccountUpdatesMulti', [77, ACCOUNT, '', False])
+            await s.settle()
+            await s.proxy.handle('reqContractDetails', [78, ia.Contract(conId=5000, symbol='SPX', strike=5000.0)])
+            await s.proxy.handle('reqContractDetails', [79, ia.Contract(conId=5000, symbol=ia.Contract())])
+            await s.proxy.handle('cancelOrder', [s.proxy.first_id, 'x'])
+            assert [r[1:] for r in s.gw.sent('reqContractDetails') if r[1] in (78, 79)] == [(78, 5000)]
+            s.ib.disconnect()
+            await s.settle()
+            assert ('cancelAccountUpdatesMulti', 77) in s.gw.sent('cancelAccountUpdatesMulti')
+            s.ib = await s.strategy()
+    run(body())
+
+
+def test_rebuild_counts_a_repriced_partly_filled_open_at_its_worse_price(certs):
+    async def body():
+        async with Stack(certs) as s:
+            t = s.ib.placeOrder(*entry(5000, 4990, 2, 3.5))
+            await s.settle()
+            s.gw.fill(t.order.orderId, 1, -3.5)
+            await s.settle()
+            t.order.lmtPrice = -9.5                                           # $50 a spread at the new price
+            s.ib.placeOrder(t.contract, t.order)
+            await s.settle()
+            ex = s.ex
+        async with Stack(certs, exchange=ex) as s2:
+            assert s2.proxy.book.committed() == 2 * 650
+    run(body())
+
+
+@pytest.mark.parametrize('state,done', [('Cancelled', True), ('Filled', True), ('Inactive', True),
+                                        ('PendingCancel', False)])
+def test_a_cancel_that_finds_the_order_final_makes_it_done(certs, state, done):
+    async def body():
+        async with Stack(certs) as s:
+            t = s.ib.placeOrder(*entry(5000, 4990, 1, 3.5))
+            await s.settle()
+            oid = t.order.orderId
+            s.gw.later('error', oid, 10148, f'OrderId {oid} that needs to be cancelled cannot be cancelled, '
+                                            f'state: {state}.', '')
+            await s.settle()
+            assert s.proxy.book.recs[oid].done is done
     run(body())

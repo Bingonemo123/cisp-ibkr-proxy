@@ -5,13 +5,15 @@ from . import client, wire
 
 HELLO_TIMEOUT = 10
 MAX_BUFFER = 8 * wire.MAX_LINE      # a strategy that stops reading is cut off instead of filling the proxy's memory
-RATE, BURST = 10, 30                # requests per second a session may make on average, and at once.  ib_async
-                                    # sends at most 45 messages a second to the gateway and queues the rest: a flood
-                                    # must not delay the proxy's own cancels.  An order counts 3 (and 2 lookups).
+RATE, BURST = 10, 60                # requests per second the strategy may make on average, and at once, over all
+                                    # its sessions.  ib_async sends at most 45 messages a second to the gateway and
+                                    # queues the rest: a flood must not delay the proxy's own cancels.  An order
+                                    # counts 3 (it may need 2 lookups), a login 10.
+LOGIN = 10
 
 
 class Pace:
-    """A token bucket: take() waits until the session may make its next request."""
+    """A token bucket shared by all sessions: take() waits until the next request may go."""
 
     def __init__(self):
         loop = asyncio.get_running_loop()
@@ -47,14 +49,16 @@ class Link:
 
 async def serve(proxy, cfg, log, host='0.0.0.0'):
     ctx = client.tls_context('server', cfg.tls_cert, cfg.tls_key, cfg.strategy_cert)
-    return await asyncio.start_server(lambda r, w: session(proxy, r, w, log), host, cfg.listen_port, ssl=ctx,
+    pace = Pace()
+    return await asyncio.start_server(lambda r, w: session(proxy, r, w, log, pace), host, cfg.listen_port, ssl=ctx,
                                       limit=wire.MAX_LINE + 1)
 
 
-async def session(proxy, reader, writer, log):
+async def session(proxy, reader, writer, log, pace):
     peer = writer.get_extra_info('peername')
     link, why, pinger = None, 'the strategy closed the connection', None
     try:
+        await pace.take(LOGIN)
         hello = wire.loads(await asyncio.wait_for(reader.readline(), HELLO_TIMEOUT))
         if hello.get('op') != 'hello':
             raise ValueError('the first message must be hello')
@@ -66,7 +70,7 @@ async def session(proxy, reader, writer, log):
             raise
         link.write({'hello': info})
         log('session', peer=str(peer), session=info['session'])
-        pinger, pace = asyncio.create_task(_ping(link)), Pace()
+        pinger = asyncio.create_task(_ping(link))
         while not writer.is_closing():
             line = await asyncio.wait_for(reader.readline(), client.IDLE)
             if not line:

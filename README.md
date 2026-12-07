@@ -22,15 +22,22 @@ CISP strategy server ──TLS (both sides show a certificate)──> proxy ─�
 
   An opening order still working at the end of a window is cancelled by the proxy (the cancel is sent again until
   IBKR confirms it).
-- **Closing orders:** an order that reverses a spread the proxy let through, either the whole spread (paying at most
-  the spread's width) or a buy-back of the option it sold. The proxy allows these at any time, because refusing a
-  close would leave a losing position open.
+- **Closing orders:** an order that reverses a spread the proxy let through, either the whole spread or a buy-back of
+  the option it sold, paying at most the spread's width. The proxy allows these at any time, because refusing a close
+  would leave a losing position open. A close is refused only when the account's positions in its options differ
+  from what the proxy let through (someone traded them by hand): those are yours to close by hand.
 - **Reading:** the account's positions and account values, the orders and executions of the proxy's own API client
   (not those of TWS or another program on the same login), and contract descriptions.
 
 The proxy never forwards the strategy's order as it came. It sends a new order made only of the fields it checked:
 action, quantity, limit price, DAY, the account, the legs and an order reference. Every other field of an IBKR order
-(algorithms, conditions, routing options, linked orders) keeps its default.
+keeps its default. An order that asks for something the proxy would drop (a what-if check, `transmit=False`, a parent
+or OCA group, an algorithm, conditions, start or end times) is refused instead.
+
+**Keep this account for the strategy.** At start-up the proxy rebuilds its book from IBKR's executions and open
+orders, and it refuses to start while the account holds SPXW options expiring today that those do not explain. The
+day cap is computed in USD from the account's net liquidation value; an account whose base currency is not USD
+reports no USD value, and every opening order is then refused.
 
 Everything else is refused. That includes other products, market orders, naked options, other accounts, market data,
 and any other API request. IBKR's API cannot move money, so neither can the proxy.
@@ -100,7 +107,9 @@ await ib.connectAsync('proxy-host', 8443, clientId=45)   # the same CLIENT_ID as
 
 `ib` is an ordinary ib_async `IB`. Requests the proxy does not offer raise `PermissionError`. A refused new order
 arrives as error 10901 (the trade is Cancelled). A refused change to a working order arrives as error 321, and the
-order stays live. A session may make about 10 requests a second (bursts of 30); faster requests wait.
+order stays live. The strategy may make about 10 requests a second (bursts of 60, a login counts 10); faster
+requests wait. Ids must follow one another as ib_async hands them out: each order or request id at most 100 above the
+highest one used (a request the proxy does not offer raises after ib_async has taken its id, so avoid many of those).
 
 ## Tests
 

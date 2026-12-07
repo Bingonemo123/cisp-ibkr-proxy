@@ -18,6 +18,9 @@ from dataclasses import dataclass
 
 SIGN = {'BUY': 1, 'SELL': -1}
 MAX_REF = 100               # characters of orderRef
+# Fields the proxy never sends, whose silent loss would change what the strategy asked for: refused unless default.
+NOT_SENT = {'whatIf': False, 'transmit': True, 'parentId': 0, 'ocaGroup': '', 'conditions': [], 'algoStrategy': '',
+            'goodAfterTime': '', 'goodTillDate': ''}
 
 
 @dataclass(frozen=True)
@@ -65,12 +68,12 @@ def moves(contract, order):
         return f'quantity {qty!r} is not a whole number above zero'
     if contract.secType == 'BAG':
         legs = [(leg.conId, leg.ratio, leg.action) for leg in contract.comboLegs]
+        if len(legs) != 2:
+            return 'a combo has two options (one option alone is sent as an option)'
     elif contract.secType == 'OPT':
         legs = [(contract.conId, 1, 'BUY')]
     else:
         return f'contract type {contract.secType!r} is not an option or an option combo'
-    if not 1 <= len(legs) <= 2:
-        return 'an order has one or two options'
     out = {}
     for con_id, ratio, action in legs:
         if not (type(con_id) is int and con_id > 0) or ratio != 1 or action not in SIGN:
@@ -94,6 +97,9 @@ def shape(contract, order, account):
     ref = order.orderRef
     if not (isinstance(ref, str) and len(ref) <= MAX_REF and all(' ' <= ch <= '~' for ch in ref)):
         return refuse(f'orderRef must be printable ASCII of at most {MAX_REF} characters')
+    for k, default in NOT_SENT.items():
+        if getattr(order, k) != default:
+            return refuse(f'{k} is not supported (it must be {default!r})')
     m = moves(contract, order)
     return refuse(m) if isinstance(m, str) else m
 
@@ -140,7 +146,7 @@ def judge(contract, order, options: dict, pairs: dict, shorts: dict, committed: 
         return bad
     close = closing(m, pairs, shorts)
     if close:
-        return judge_close(close, order, options)
+        return judge_close(close, order, options, pairs)
     if len(m) == 1:
         return refuse('a one-option order may only buy back an option a spread sold')
     s = split(m)
@@ -163,13 +169,21 @@ def closing(m: dict, pairs: dict, shorts: dict):
     return None
 
 
-def judge_close(close, order, options) -> Verdict:
-    """A close passes at any time and size the book allows; a whole-spread close may not pay more than the width."""
+def width(pair, options) -> float:
+    return abs(options[pair[0]].strike - options[pair[1]].strike)
+
+
+def judge_close(close, order, options, pairs) -> Verdict:
+    """A close passes at any time and size the book allows, paying at most the spread's width: what the day cap
+    counts for an open is the width less its credit.  A buy-back of the sold option alone pays at most the narrowest
+    width among the spreads that sold it (a short worth more must be closed with its spread)."""
     pair, short, qty = close
     if pair:
-        width = abs(options[pair[0]].strike - options[pair[1]].strike)
-        if -credit(order) > width:
-            return refuse(f'a close may not pay {-credit(order):g}, more than the width {width:g}')
+        pay, most = -credit(order), width(pair, options)
+    else:
+        pay, most = order.lmtPrice, min((width(p, options) for p in pairs if p[0] == short), default=0.0)
+    if pay > most:
+        return refuse(f'a close may not pay {pay:g}, more than the width {most:g}')
     return Verdict(True, 'close', pair=pair, short=short, qty=qty)
 
 
@@ -186,21 +200,22 @@ def judge_open(sold: Opt, bought: Opt, qty: int, order, committed: float, limits
         return refuse('an opening spread must be a credit spread: same type, the option bought further from the money')
     if qty > limits.max_contracts:
         return refuse(f'{qty} contracts is above the cap of {limits.max_contracts}')
-    width = abs(sold.strike - bought.strike)
+    w = abs(sold.strike - bought.strike)
     c = credit(order)
-    if not 0 < c < width:
-        return refuse(f'credit {c:g} must be above zero and below the width {width:g}')
-    loss = (width - c) * 100 * qty
+    if not 0 < c < w:
+        return refuse(f'credit {c:g} must be above zero and below the width {w:g}')
+    loss = (w - c) * 100 * qty
     total = round(committed + loss, 2)                       # in cents, so float noise cannot tip the cap
     if total > round(limits.day_cap, 2):
         return refuse(f'maximum loss {total:,.0f} would pass the day cap {limits.day_cap:,.0f}')
     return Verdict(True, 'open', pair=(sold.con_id, bought.con_id), qty=qty, loss=loss)
 
 
-def judge_change(old, contract, order, options: dict, committed: float, limits: Limits) -> Verdict:
+def judge_change(old, contract, order, options: dict, pairs: dict, committed: float, limits: Limits) -> Verdict:
     """A new price for an order in the book (same order id).  old: its book.Rec.  Everything that decides what the
     order does must stay equal.  A finished order cannot change: IBKR would refuse it anyway, and re-pricing it must
-    not lower what it counts against the cap.  committed: maximum loss of today's opens other than this one."""
+    not lower what it counts against the cap.  pairs: as for judge.  committed: maximum loss of today's opens other
+    than this one."""
     if old.done or old.order is None:
         return refuse('the order is finished, or was placed before the proxy started: it cannot be changed')
     m = shape(contract, order, limits.account)
@@ -209,7 +224,7 @@ def judge_change(old, contract, order, options: dict, committed: float, limits: 
     if not same_order(old.contract, old.order, contract, order):
         return refuse('a change to a working order may move only its price')
     if old.kind == 'close':
-        return judge_close((old.pair, old.short, old.qty), order, options)
+        return judge_close((old.pair, old.short, old.qty), order, options, pairs)
     return judge_open(options[old.pair[0]], options[old.pair[1]], old.qty, order, committed, limits)
 
 

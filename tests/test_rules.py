@@ -102,10 +102,11 @@ def test_whole_float_quantity_is_accepted():
 
 @pytest.mark.parametrize('contract,reason', [
     (ia.Contract(secType='STK', conId=5000), 'not an option'),
-    (bag((5000, 'SELL'), (4990, 'BUY'), (4980, 'BUY')), 'one or two options'),
+    (bag((5000, 'SELL'), (4990, 'BUY'), (4980, 'BUY')), 'a combo has two options'),
     (bag((5000, 'SELL'), (5000, 'BUY')), 'twice'),
     (bag((5000, 'SELL'), (4990, 'SSHORT')), 'ratio 1'),
-    (bag(), 'one or two options'),
+    (bag(), 'a combo has two options'),
+    (bag((5000, 'SELL')), 'a combo has two options'),
 ])
 def test_contract_shapes_that_are_refused(contract, reason):
     v = judge(contract, lmt('BUY', 1, -3.5))
@@ -174,7 +175,7 @@ def test_combo_close_of_a_spread_not_in_the_book_is_refused():
 
 
 def test_single_close_buys_back_a_sold_option():
-    v = judge(*single_close(5000, 2, 1.2), shorts={5000: 2})
+    v = judge(*single_close(5000, 2, 1.2), pairs={(5000, 4990): 2}, shorts={5000: 2})
     assert v == rules.Verdict(True, 'close', short=5000, qty=2)
 
 
@@ -233,7 +234,8 @@ def test_refusals_are_exactly_false_and_say_exactly_why():
         (bag((5000, 'SELL'), (4990, 'SSHORT')), lmt('BUY', 1, -3.5),
          'every combo leg must have a contract id, ratio 1 and action BUY or SELL'),
         (bag((5000, 'SELL'), (5000, 'BUY')), lmt('BUY', 1, -3.5), 'a contract appears twice in the combo'),
-        (bag((5000, 'SELL'), (4990, 'BUY'), (4980, 'BUY')), lmt('BUY', 1, -3.5), 'an order has one or two options'),
+        (bag((5000, 'SELL'), (4990, 'BUY'), (4980, 'BUY')), lmt('BUY', 1, -3.5),
+         'a combo has two options (one option alone is sent as an option)'),
         (bag((5000, 'SELL'), (4990, 'SELL')), lmt('BUY', 1, -3.5),
          'an opening order must sell one option and buy another in the same quantity'),
         (*entry(4990, 5000, 1, 3.5),
@@ -312,7 +314,7 @@ def test_combo_legs_need_a_positive_whole_contract_id(con_id):
 
 def test_shape_needs_no_contract_details():
     assert rules.shape(*entry(77, 78, 1, 3.5), ACCOUNT) == {77: -1, 78: 1}
-    assert rules.shape(bag(), lmt('BUY', 1, -3.5), ACCOUNT).reason == 'an order has one or two options'
+    assert rules.shape(bag(), lmt('BUY', 1, -3.5), ACCOUNT).reason.startswith('a combo has two options')
     assert rules.shape(*entry(77, 78, 1, 3.5), 'DU0000000').reason == f"account '{ACCOUNT}' is not DU0000000"
 
 
@@ -329,8 +331,12 @@ def test_a_whole_spread_close_may_pay_up_to_the_width_and_no_more():
     assert v == rules.refuse('a close may not pay 10.05, more than the width 10')
 
 
-def test_a_buy_back_of_the_sold_option_has_no_price_ceiling():
-    assert judge(*single_close(5000, 1, 25.0), shorts={5000: 1}).ok        # the market price is the only exit
+def test_a_buy_back_of_the_sold_option_pays_at_most_the_narrowest_width_that_sold_it():
+    pairs, shorts = {(5000, 4990): 1, (5000, 4980): 1}, {5000: 2}
+    assert judge(*single_close(5000, 1, 10.0), pairs=pairs, shorts=shorts).ok
+    v = judge(*single_close(5000, 1, 10.5), pairs=pairs, shorts=shorts)
+    assert v == rules.refuse('a close may not pay 10.5, more than the width 10')
+    assert judge(*single_close(5000, 1, 0.05), shorts={5000: 1}).reason == 'a close may not pay 0.05, more than the width 0'
 
 
 # ---------------------------------------------------------------- changes (same order id) judged by rules.judge_change
@@ -341,8 +347,12 @@ def rec(kind='open', done=False, **kw):
     return Rec(kind, pair, None, 1, 650.0 if kind == 'open' else 0.0, done=done, contract=c, order=o, **kw)
 
 
+PAIRS = {(5000, 4990): 1}
+
+
 def change(r, price, **kw):
-    return rules.judge_change(r, r.contract, dataclasses.replace(r.order, lmtPrice=price, **kw), OPTIONS, 0.0, LIMITS)
+    return rules.judge_change(r, r.contract, dataclasses.replace(r.order, lmtPrice=price, **kw), OPTIONS, PAIRS, 0.0,
+                              LIMITS)
 
 
 def test_a_new_price_of_a_working_open_is_judged_as_an_open():
@@ -360,7 +370,7 @@ def test_a_finished_order_or_one_from_before_the_proxy_started_cannot_change():
     assert change(rec(done=True), -9.0) == rules.refuse(why)
     r = rec()
     r.order = None
-    assert rules.judge_change(r, r.contract, lmt('BUY', 1, -9.0), OPTIONS, 0.0, LIMITS) == rules.refuse(why)
+    assert rules.judge_change(r, r.contract, lmt('BUY', 1, -9.0), OPTIONS, PAIRS, 0.0, LIMITS) == rules.refuse(why)
 
 
 def test_a_change_is_shape_checked_like_a_new_order():
@@ -372,9 +382,23 @@ def test_a_change_is_shape_checked_like_a_new_order():
 def test_a_change_counts_against_the_cap_with_what_the_other_opens_commit():
     r = rec()
     o = dataclasses.replace(r.order, lmtPrice=-3.0)
-    assert not rules.judge_change(r, r.contract, o, OPTIONS, 9_400.0, LIMITS).ok        # 700 more passes 10,000
-    assert rules.judge_change(r, r.contract, o, OPTIONS, 9_300.0, LIMITS).ok
+    assert not rules.judge_change(r, r.contract, o, OPTIONS, PAIRS, 9_400.0, LIMITS).ok  # 700 more passes 10,000
+    assert rules.judge_change(r, r.contract, o, OPTIONS, PAIRS, 9_300.0, LIMITS).ok
 
 
 def test_contract_id_one_and_spaces_in_order_refs_are_fine():
     assert rules.shape(bag((1, 'SELL'), (2, 'BUY')), lmt('BUY', 1, -3.5, orderRef='a b'), ACCOUNT) == {1: -1, 2: 1}
+
+
+def test_a_new_price_of_a_working_buy_back_keeps_the_width_ceiling():
+    from cisp_ibkr_proxy.book import Rec
+    c, o = single_close(5000, 1, 2.0)
+    r = Rec('close', None, 5000, 1, contract=c, order=o)
+    assert rules.judge_change(r, c, dataclasses.replace(o, lmtPrice=10.0), OPTIONS, PAIRS, 0.0, LIMITS).ok
+    v = rules.judge_change(r, c, dataclasses.replace(o, lmtPrice=10.5), OPTIONS, PAIRS, 0.0, LIMITS)
+    assert v.reason == 'a close may not pay 10.5, more than the width 10'
+
+
+def test_a_one_leg_combo_cannot_dodge_the_buy_back_ceiling():
+    v = judge(bag((5000, 'SELL')), lmt('SELL', 1, -9999.0), pairs={(5000, 4990): 1}, shorts={5000: 1})
+    assert not v.ok and v.reason.startswith('a combo has two options')

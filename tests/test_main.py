@@ -105,7 +105,7 @@ def test_a_failing_tick_is_logged_and_the_loop_carries_on(setup, monkeypatch):
 
     async def body():
         task = asyncio.create_task(main.run(cfg, main.make_log(cfg.log_file)))
-        await asyncio.sleep(1.5)
+        await asyncio.sleep(2.6)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task

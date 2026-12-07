@@ -9,10 +9,11 @@ they can only:
   closing-only switch off, and within `MAX_CONTRACTS` per order. Together, the day's opens can lose at most `DAY_CAP`
   of the account's value when the proxy first sees it that day. The worst they can do is lose up to that cap each
   day, until you notice. You can stop it at once with `touch data/closing-only` or `docker compose down`.
-- **Close spreads the proxy opened**, at any time. A whole spread may be closed for at most its width, the most it
-  can be worth. A limit order fills at the market price or better, so a bad limit price costs no more than closing
-  at the market. Buying back a sold option can only leave long options, and those can lose at most what was paid for
-  them.
+- **Close spreads the proxy opened**, at any time. A close may pay at most the spread's width, the most the spread can
+  be worth at expiry: a whole spread for its width, or the sold option alone for the narrowest width among the
+  spreads that sold it. So a close can never cost more than the day cap already counted for the open (the width less
+  the credit). A limit order fills at the market price or better. A close is refused when the account's positions in
+  its options differ from the proxy's book, for example after you closed them by hand.
 - **Change the price** of an order still working. A change is judged again like a new order. A finished order cannot
   be changed, and a change never lowers what an open counts against the day cap.
 - **Cancel orders** that came through the proxy.
@@ -51,8 +52,14 @@ of importance:
 - Only port 8443 is published. Allow it from the strategy server's address only, in the cloud provider's firewall or
   Docker's `DOCKER-USER` chain (Docker publishes ports past ufw). The gateway's API port is reachable only from the
   proxy, inside the compose network.
-- Only one strategy session is open at a time. A new login replaces the old one. A session gets its own block of
-  order ids, and may make about 10 requests a second, so a flood cannot delay the proxy's own cancels.
+- Only one strategy session is open at a time. A new login replaces the old one. All sessions together may make
+  about 10 requests a second (a login counts 10), so a flood cannot delay the proxy's own cancels. Every order or
+  request id may be at most 100 above the highest one used, so ids cannot be run up to IBKR's limit in less than
+  weeks. Orders are judged one at a time.
+- An order IBKR rejects is cancelled once by the proxy, so that it becomes final and frees what it held.
+- If a start-up request to the gateway times out, or the account holds today's SPXW options the proxy's own orders
+  do not explain, the proxy does not start serving; it retries every 10 seconds and logs why. It still cancels its
+  own opening orders outside the windows meanwhile.
 
 ## Reporting a problem
 

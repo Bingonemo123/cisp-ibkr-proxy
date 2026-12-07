@@ -48,6 +48,7 @@ class FakeGateway:
         self.requests = []
         self.connected = True
         self.silent = set()         # con_ids whose contract details never come (a hung lookup)
+        self.lookup_delay = 0       # seconds before contract details come
         self.seq = exchange.next_id
         self.clientId, self.host, self.port = CLIENT_ID, 'fake', 0
 
@@ -110,12 +111,21 @@ class FakeGateway:
         if o and o['status'] not in ('Filled', 'Cancelled'):
             o['status'] = 'Cancelled'
             self.status(oid)
+        elif o:
+            self.later('error', oid, 10148,
+                       f'OrderId {oid} that needs to be cancelled cannot be cancelled, state: {o["status"]}.', '')
 
-    def reject(self, oid, code=201):
-        """IBKR refuses an order: an error for it, then the status."""
-        self.ex.orders[oid]['status'] = 'Cancelled'
+    def reject(self, oid, code=201, status='Cancelled'):
+        """IBKR refuses an order: an error for it, then the status (None: no status at all)."""
+        self.ex.orders[oid]['status'] = status or 'Inactive'
         self.later('error', oid, code, 'Order rejected - reason: test', '')
-        self.status(oid)
+        if status:
+            self.status(oid)
+
+    def manual_close(self, con_id, n):
+        """The account holder trades in TWS: positions change, no execution reaches this client."""
+        self.ex.positions[con_id] = self.ex.positions.get(con_id, 0) + n
+        self.later('position', ACCOUNT, details(OPTIONS[con_id]).contract, float(self.ex.positions[con_id]), 100.0)
 
     def fill(self, oid, n, price=1.0):
         """IBKR fills n units of an order: one execution per option leg (and one for the combo), then the status.
@@ -129,6 +139,7 @@ class FakeGateway:
             leg_price = abs(price) if c.secType != 'BAG' or leg_action == 'SELL' else 0.0
             self.execution(leg, oid, order, 'BOT' if buy else 'SLD', n, leg_price)
             self.ex.positions[con_id] = self.ex.positions.get(con_id, 0) + (n if buy else -n)
+            self.later('position', ACCOUNT, leg, float(self.ex.positions[con_id]), 100.0)
         if c.secType == 'BAG':
             self.execution(c, oid, order, 'BOT' if order.action == 'BUY' else 'SLD', n, price)
         o['filled'] += n
@@ -152,6 +163,11 @@ class FakeGateway:
         if o is None:
             self.later('error', rid, 200, 'No security definition has been found for the request', '')
             return
+        if self.lookup_delay:
+            loop = asyncio.get_running_loop()
+            loop.call_later(self.lookup_delay, self.wrapper.contractDetails, rid, details(o))
+            loop.call_later(self.lookup_delay, self.wrapper.contractDetailsEnd, rid)
+            return
         self.later('contractDetails', rid, details(o))
         self.later('contractDetailsEnd', rid)
 
@@ -174,6 +190,7 @@ class FakeGateway:
         for oid, o in self.ex.orders.items():
             if o['status'] not in ('Filled', 'Cancelled') and (every_client or o['order'].clientId == self.clientId):
                 self.later('openOrder', oid, o['contract'], o['order'], ia.OrderState(status=o['status']))
+                self.status(oid)
         self.later('openOrderEnd')
 
     def reqAllOpenOrders(self):

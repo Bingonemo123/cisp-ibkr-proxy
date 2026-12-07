@@ -11,12 +11,14 @@ import os
 import sys
 
 import ib_async as ia
+from ib_async.ib import StartupFetch
 
 from .config import Config
 from .proxy import ET, Proxy
 from .server import serve
 
 RETRY = 10          # seconds between gateway connection attempts
+FETCH = StartupFetch.POSITIONS | StartupFetch.ORDERS_OPEN | StartupFetch.ACCOUNT_UPDATES | StartupFetch.EXECUTIONS
 TEXT = 200          # characters of one text in the log
 ROTATE = 50 << 20   # bytes of log file before it is rotated
 
@@ -52,7 +54,9 @@ def make_log(path):
 
 async def connect(cfg, ib, proxy, log):
     if not ib.isConnected():
-        await ib.connectAsync(cfg.ib_host, cfg.ib_port, cfg.client_id, timeout=20, account=cfg.account)
+        await ib.connectAsync(cfg.ib_host, cfg.ib_port, cfg.client_id, timeout=20, account=cfg.account,
+                              raiseSyncErrors=True, fetchFields=FETCH)   # a start-up request that times out must
+                                                                          # not leave the book empty
     if cfg.account not in ib.client.getAccounts():
         ib.disconnect()
         raise RuntimeError(f'the gateway login does not hold account {cfg.account}')
@@ -67,20 +71,32 @@ async def run(cfg, log):
     server = await serve(proxy, cfg, log)
     log('started', account=cfg.account, port=cfg.listen_port, windows=[f'{a}-{b}' for a, b in cfg.windows],
         day_cap=cfg.day_cap, max_contracts=cfg.max_contracts, loss_budget=cfg.loss_budget)
+    ticker = asyncio.create_task(tick(proxy, ib, log))
     async with server:
-        while True:
-            if not proxy.ready():                  # not connected, or the book not rebuilt yet
-                try:
-                    await connect(cfg, ib, proxy, log)
-                except Exception as e:
-                    log('gateway_connect_failed', error=f'{type(e).__name__}: {e}')
-                    await asyncio.sleep(RETRY)
-                    continue
+        try:
+            while True:
+                if not proxy.ready():              # not connected, or the book not rebuilt (or not trusted) yet
+                    try:
+                        await connect(cfg, ib, proxy, log)
+                    except Exception as e:
+                        log('gateway_connect_failed', error=f'{type(e).__name__}: {e}')
+                        await asyncio.sleep(RETRY)
+                        continue
+                await asyncio.sleep(1)
+        finally:
+            ticker.cancel()
+
+
+async def tick(proxy, ib, log):
+    """Once a second while the gateway is connected, also while the book is not trusted: opens still working outside
+    the windows are cancelled."""
+    while True:
+        await asyncio.sleep(1)
+        if ib.isConnected():
             try:
                 proxy.tick()
             except Exception as e:
                 log('tick_failed', error=f'{type(e).__name__}: {e}')
-            await asyncio.sleep(1)
 
 
 async def check(cfg, log):

@@ -14,6 +14,7 @@ services:
       RELOGIN_AFTER_TWOFA_TIMEOUT: "yes"
       AUTO_RESTART_TIME: "11:59 PM"
     secrets: [ib_password]
+    logging: {options: {max-size: 10m, max-file: '3'}}
 
   proxy:
     image: ghcr.io/bingonemo123/cisp-ibkr-proxy:v0.1.0
@@ -29,6 +30,7 @@ services:
     volumes:
       - ./certs:/certs:ro
       - ./data:/data
+    logging: {options: {max-size: 10m, max-file: '3'}}     # data/proxy.jsonl keeps the full log
 
 secrets:
   ib_password:
