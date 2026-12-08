@@ -47,7 +47,11 @@ class RemoteClient(ia.Client):
             reader, self._writer = await asyncio.wait_for(asyncio.open_connection(
                 host, self.port, ssl=self.ssl_context, limit=wire.MAX_LINE + 1), timeout or None)
             self._write({'op': 'hello', 'version': wire.VERSION, 'client_id': self.clientId})
-            answer = wire.loads(await asyncio.wait_for(reader.readline(), timeout or None))
+            line = await asyncio.wait_for(reader.readline(), timeout or None)
+            if not line:            # TLS 1.3: a certificate the proxy does not trust shows only here
+                raise ConnectionError('the proxy closed the connection without answering: does it trust this '
+                                      'certificate, and do we have its current one?')
+            answer = wire.loads(line)
             if 'hello' not in answer:
                 raise ConnectionError(f'the proxy refused the login: {answer.get("refused", answer)}')
             hello = answer['hello']

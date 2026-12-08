@@ -81,7 +81,7 @@ def test_login_with_another_client_id_is_refused_and_the_session_stays(certs):
 def test_a_certificate_other_than_the_strategys_cannot_connect(certs):
     async def body():
         async with Stack(certs) as s:
-            with pytest.raises(Exception):
+            with pytest.raises(ConnectionError, match='does it trust this certificate'):
                 await s.strategy(cert='stranger')
             await s.settle()
             assert s.ib.isConnected()
