@@ -102,7 +102,11 @@ async def tick(proxy, ib, log):
 async def check(cfg, log):
     ib = ia.IB()
     proxy = Proxy(cfg, ib, log)
-    await connect(cfg, ib, proxy, log)
+    try:
+        await connect(cfg, ib, proxy, log)
+    except Exception as e:
+        sys.exit(f'check failed ({type(e).__name__}: {e}). The gateway needs about a minute to log in, and a running '
+                 f'proxy holds the same client id: stop it first with  docker compose stop proxy')
     lim = proxy.limits()
     log('check', accounts=ib.client.getAccounts(), net_liquidation=proxy.nlv(), day_cap_dollars=round(lim.day_cap),
         opening_allowed_now=lim.opening_allowed, orders_today=len(proxy.book.recs),

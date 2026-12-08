@@ -81,12 +81,13 @@ is the safer choice.
    chmod 600 secrets/ib_password.txt && sudo chown 1000 secrets/ib_password.txt   # the gateway runs as uid 1000
    ```
 
-4. Start, then check. `check` connects once and prints the account, its net liquidation value and today's limits. It
-   places nothing.
+4. Check, then start. `check` connects once and prints the account, its net liquidation value and today's limits. It
+   places nothing. It uses the proxy's client id, so run it while the proxy is stopped.
 
    ```sh
-   docker compose up -d
+   docker compose up -d ib-gateway          # then wait about a minute for the login
    docker compose run --rm proxy check
+   docker compose up -d
    ```
 
    A live account asks for IBKR's two-factor approval on your phone at the first login and about once a week after
