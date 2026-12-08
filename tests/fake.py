@@ -151,7 +151,7 @@ class FakeGateway:
     def execution(self, contract, oid, order, side, n, price):
         e = ia.Execution(execId=f'0000.{next(self.ex.exec_ids)}', time=self.ex.time,
                          acctNumber=order.account, side=side, shares=float(n), price=price, permId=order.permId,
-                         clientId=order.clientId, orderId=oid)
+                         clientId=order.clientId, orderId=oid, orderRef=order.orderRef)   # as IBKR
         self.ex.executions.append((copy.deepcopy(contract), e))
         self.later('execDetails', -1, contract, e)
         self.later('commissionReport', ia.CommissionReport(execId=e.execId, commission=0.5, currency='USD'))
