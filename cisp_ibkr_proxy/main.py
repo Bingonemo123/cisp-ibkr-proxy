@@ -104,7 +104,7 @@ async def check(cfg, log):
     proxy = Proxy(cfg, ib, log)
     try:
         await connect(cfg, ib, proxy, log)
-    except Exception as e:
+    except OSError as e:                  # timed out or refused: no gateway yet, or the client id is taken
         sys.exit(f'check failed ({type(e).__name__}: {e}). The gateway needs about a minute to log in, and a running '
                  f'proxy holds the same client id: stop it first with  docker compose stop proxy')
     lim = proxy.limits()

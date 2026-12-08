@@ -89,6 +89,12 @@ def test_check_refuses_a_login_without_the_account(setup, monkeypatch):
         asyncio.run(main.check(cfg, main.make_log(cfg.log_file)))
 
 
+def test_check_that_cannot_reach_the_gateway_says_what_to_do(setup):
+    cfg, ex, connects, tmp = setup                                   # the fixture's first connect is refused
+    with pytest.raises(SystemExit, match='docker compose stop proxy'):
+        asyncio.run(main.check(cfg, main.make_log(cfg.log_file)))
+
+
 def test_unknown_command_shows_the_usage(monkeypatch):
     with pytest.raises(SystemExit, match='python -m cisp_ibkr_proxy'):
         main.main(['serve'])
