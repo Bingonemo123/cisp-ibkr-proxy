@@ -68,6 +68,15 @@ def test_a_second_login_gets_the_account_from_the_proxy_at_once(certs):
     run(body())
 
 
+def test_a_request_without_a_link_raises_at_once(certs):
+    async def body():
+        async with Stack(certs) as s:
+            s.ib.disconnect()
+            with pytest.raises(ConnectionError):            # not a silent drop that waits for the request timeout
+                s.ib.client.reqPositions()
+    run(body())
+
+
 def test_login_with_another_client_id_is_refused_and_the_session_stays(certs):
     async def body():
         async with Stack(certs) as s:

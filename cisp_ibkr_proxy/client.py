@@ -134,7 +134,7 @@ class RemoteClient(ia.Client):
 
     def _write(self, msg):
         if self._writer is None or self._writer.is_closing():
-            return                                  # like ib_async: a request without a connection goes nowhere
+            return                                  # a ping after the link died: nothing to do
         self._writer.write(wire.dumps(msg))
 
     # ------------------------------------------------------------------ requests
@@ -147,6 +147,8 @@ class RemoteClient(ia.Client):
 
 def _request(name):
     def request(self, *args):
+        if self._writer is None or self._writer.is_closing():
+            raise ConnectionError('Not connected')  # as ib_async's Client.send: fail at once, not after a timeout
         self._write({'op': name, 'args': wire.enc(list(args))})
     request.__name__ = name
     return request
