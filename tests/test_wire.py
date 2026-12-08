@@ -94,7 +94,7 @@ def test_config_loss_budget_needs_start_equity():
 
 
 @pytest.mark.parametrize('change,msg', [
-    (dict(ACCOUNT=''), 'ACCOUNT'), (dict(DAY_CAP='0'), 'DAY_CAP'), (dict(DAY_CAP='1.5'), 'DAY_CAP'),
+    (dict(ACCOUNT=''), 'ACCOUNT'), (dict(CLIENT_ID='0'), 'CLIENT_ID'), (dict(DAY_CAP='0'), 'DAY_CAP'), (dict(DAY_CAP='1.5'), 'DAY_CAP'),
     (dict(MAX_CONTRACTS='0'), 'MAX_CONTRACTS'), (dict(LOSS_BUDGET='-1', START_EQUITY='1'), 'LOSS_BUDGET'),
     (dict(OPEN_WINDOWS='14:00:00-13:00:00'), 'start must be before'),
 ])

@@ -57,6 +57,8 @@ class Config:
             switch_file=get('SWITCH_FILE', '/data/closing-only'), log_file=get('LOG_FILE', '/data/proxy.jsonl'))
         if not 0 < cfg.day_cap <= 1:
             raise ValueError('DAY_CAP must be above 0 and at most 1')
+        if cfg.client_id < 1:           # 0 would also receive the orders typed by hand in TWS
+            raise ValueError('CLIENT_ID must be at least 1')
         if cfg.max_contracts < 1:
             raise ValueError('MAX_CONTRACTS must be at least 1')
         if cfg.loss_budget is not None and cfg.loss_budget <= 0:

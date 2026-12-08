@@ -33,7 +33,7 @@ anywhere in a message ends the session.
 
 ## Reading the code
 
-About 1,300 lines in all (1,100 run on your server; client.py runs on ours), with one dependency (ib_async). In order
+About 1,450 lines in all, with one dependency (ib_async); most of client.py runs only on the strategy side. In order
 of importance:
 
 1. [cisp_ibkr_proxy/rules.py](cisp_ibkr_proxy/rules.py): which orders are allowed. Pure functions.
@@ -43,7 +43,7 @@ of importance:
 4. [cisp_ibkr_proxy/wire.py](cisp_ibkr_proxy/wire.py): the message format, with the lists of allowed requests (`OPS`) and
    callbacks.
 5. [cisp_ibkr_proxy/server.py](cisp_ibkr_proxy/server.py) and [cisp_ibkr_proxy/client.py](cisp_ibkr_proxy/client.py): the TLS link.
-   `client.py` runs on the strategy side, not on your server.
+   The strategy side uses `client.py`; your server uses only its TLS settings and timings.
 
 ## Connection
 

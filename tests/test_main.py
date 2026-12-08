@@ -85,7 +85,7 @@ def test_check_refuses_a_login_without_the_account(setup, monkeypatch):
     cfg, ex, connects, tmp = setup
     connects.append('pretend the first attempt already failed')
     monkeypatch.setattr(FakeGateway, 'getAccounts', lambda self: ['DU0000000'])
-    with pytest.raises(RuntimeError, match='does not hold account'):
+    with pytest.raises(SystemExit, match='check failed: the gateway login does not hold account'):   # no traceback
         asyncio.run(main.check(cfg, main.make_log(cfg.log_file)))
 
 

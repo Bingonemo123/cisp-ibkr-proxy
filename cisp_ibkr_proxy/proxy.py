@@ -95,7 +95,7 @@ class Proxy:
         self.client_reqs = set()        # request keys the strategy is waiting on (req ids, 'completedOrders')
         self.multi = set()              # the strategy's account-update subscriptions (req ids)
         self.first_id = INTERNAL        # the first id of the current strategy session
-        self.high = INTERNAL            # the highest id the strategy has used in it
+        self.high = 0                   # the highest id the strategy has used, in any session
         self.last_order = 0             # the highest order id sent to IBKR
         self.placing = asyncio.Lock()   # one order at a time: a judgement must not interleave with another's
         self.internal = itertools.count(INTERNAL)
@@ -253,10 +253,12 @@ class Proxy:
                              '(orders are matched by client id: both sides must use the same)')
         if not self.ready():
             raise ValueError('the proxy is not connected to the gateway yet')
+        if self.placing.locked():           # its order id is not settled yet
+            raise ValueError('an order is being judged: log in again in a few seconds')
         if self.client is not None:
             self.detach(self.client, 'replaced by a new strategy login')
         self.client, self.client_reqs = client, set()
-        base = max(self.ib.client.getReqId(), self.last_order + 1)
+        base = max(self.ib.client.getReqId(), self.last_order + 1, self.high + 1)   # never an id an old session used
         self.first_id, self.high = base, base - 1
         info = dict(version=wire.VERSION, session=uuid.uuid4().hex, accounts=[self.cfg.account], next_id=base,
                     server_version=self.ib.client.serverVersion())
@@ -280,7 +282,7 @@ class Proxy:
             self.refuse_request(op, args)
             return
         acct = self.cfg.account
-        if op in ('reqExecutions', 'reqContractDetails', 'reqAccountUpdatesMulti'):
+        if op in ANSWERED:
             if args[0] > self.high + SLACK:
                 self.refuse_request(op, args, why=f'request id more than {SLACK} above the last')
                 return
@@ -423,7 +425,7 @@ class Proxy:
     # ------------------------------------------------------------------ limits, time, cancels
     def nlv(self):
         for v in self.ib.accountValues(self.cfg.account):
-            if v.tag == 'NetLiquidation' and v.currency in ('USD', 'BASE'):
+            if v.tag == 'NetLiquidation' and v.currency == 'USD':
                 try:
                     return float(v.value)
                 except ValueError:
@@ -478,28 +480,11 @@ class Proxy:
         """After (re)connecting to the gateway: today's book from IBKR's executions and open orders of this client."""
         self.synced = False
         self._new_day(self.now().date())
-        cid, acct = self.cfg.client_id, self.cfg.account
-        orders, cash = {}, {}                         # order id -> {con_id: contracts} / points received, in fill order
-        fills = sorted((f for f in self.ib.fills() if f.contract.secType == 'OPT' and f.execution.clientId == cid
-                        and f.execution.acctNumber == acct and f.execution.time.astimezone(ET).date() == self.day),
-                       key=lambda f: f.execution.time)
-        for f in fills:
-            e, m = f.execution, orders.setdefault(f.execution.orderId, {})
-            sign = 1 if e.side == 'BOT' else -1
-            m[f.contract.conId] = m.get(f.contract.conId, 0) + sign * e.shares
-            cash[e.orderId] = cash.get(e.orderId, 0.0) - sign * e.price * e.shares
-            self._perm(e.permId)
-        units = {oid: min(abs(q) for q in m.values()) for oid, m in orders.items()}     # spreads executed so far
-        working = {t.order.orderId: t for t in self.ib.openTrades()
-                   if t.order.clientId == cid and t.order.account == acct}
-        for oid, t in working.items():
-            self._perm(t.order.permId)
-            m = rules.moves(t.contract, t.order)
-            if isinstance(m, str):
-                self.log('rebuild_unknown_order', order_id=oid, why=m)
-                continue
-            orders[oid] = m                           # a working order is judged at its full size
-        await self.lookup({c for m in orders.values() for c in m})
+        while True:                                   # again if executions arrived during the contract lookups
+            fills, orders, cash, units, working = self._gather()
+            await self.lookup({c for m in orders.values() for c in m})
+            if len(self._fills()) == len(fills):
+                break
         for oid, m in orders.items():
             t = working.get(oid)
             rec = self._rebuilt(m, t, cash.get(oid, 0.0), units.get(oid, 0))
@@ -517,6 +502,36 @@ class Proxy:
             raise RuntimeError('the account holds SPXW options expiring today that the proxy\'s own orders do not '
                                f'explain, {{con_id: (account, book)}}: {odd}')
         self.synced = True
+
+    def _fills(self):
+        """Today's executions of this client's option orders in the account, oldest first."""
+        cid, acct = self.cfg.client_id, self.cfg.account
+        return sorted((f for f in self.ib.fills() if f.contract.secType == 'OPT' and f.execution.clientId == cid
+                       and f.execution.acctNumber == acct and f.execution.time.astimezone(ET).date() == self.day),
+                      key=lambda f: f.execution.time)
+
+    def _gather(self):
+        """(fills, {order id: {con_id: contracts}}, {order id: points received}, {order id: spreads executed},
+        {order id: working trade}) for rebuild()."""
+        cid, acct = self.cfg.client_id, self.cfg.account
+        fills, orders, cash = self._fills(), {}, {}
+        for f in fills:
+            e, m = f.execution, orders.setdefault(f.execution.orderId, {})
+            sign = 1 if e.side == 'BOT' else -1
+            m[f.contract.conId] = m.get(f.contract.conId, 0) + sign * e.shares
+            cash[e.orderId] = cash.get(e.orderId, 0.0) - sign * e.price * e.shares
+            self._perm(e.permId)
+        units = {oid: min(abs(q) for q in m.values()) for oid, m in orders.items()}     # spreads executed so far
+        working = {t.order.orderId: t for t in self.ib.openTrades()
+                   if t.order.clientId == cid and t.order.account == acct}
+        for oid, t in working.items():
+            self._perm(t.order.permId)
+            m = rules.moves(t.contract, t.order)
+            if isinstance(m, str):
+                self.log('rebuild_unknown_order', order_id=oid, why=m)
+                continue
+            orders[oid] = m                           # a working order is judged at its full size
+        return fills, orders, cash, units, working
 
     def _unexplained(self, con_ids=None):
         """{con_id: (account position, book position)} where the two differ, for today's SPXW options (or only for

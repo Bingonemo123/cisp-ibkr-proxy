@@ -176,12 +176,14 @@ def width(pair, options) -> float:
 def judge_close(close, order, options, pairs) -> Verdict:
     """A close passes at any time and size the book allows, paying at most the spread's width: what the day cap
     counts for an open is the width less its credit.  A buy-back of the sold option alone pays at most the narrowest
-    width among the spreads that sold it (a short worth more must be closed with its spread)."""
+    width among the spreads still open that sold it (a short worth more must be closed with its spread); spreads
+    already closed do not count, unless none is still open in full (a close of it is halfway through)."""
     pair, short, qty = close
     if pair:
         pay, most = -credit(order), width(pair, options)
     else:
-        pay, most = order.lmtPrice, min((width(p, options) for p in pairs if p[0] == short), default=0.0)
+        sold_it = [p for p, n in pairs.items() if p[0] == short and n > 0] or [p for p in pairs if p[0] == short]
+        pay, most = order.lmtPrice, min((width(p, options) for p in sold_it), default=0.0)
     if pay > most:
         return refuse(f'a close may not pay {pay:g}, more than the width {most:g}')
     return Verdict(True, 'close', pair=pair, short=short, qty=qty)

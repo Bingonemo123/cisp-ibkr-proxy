@@ -97,6 +97,47 @@ def test_a_certificate_other_than_the_strategys_cannot_connect(certs):
     run(body())
 
 
+def test_a_new_login_never_reuses_an_id_of_the_old_session(certs):
+    async def body():
+        async with Stack(certs) as s:
+            for _ in range(3):
+                await s.ib.reqExecutionsAsync()             # request ids beyond the last order id
+            high = s.proxy.high
+            s.ib = await s.strategy()
+            assert s.proxy.first_id > high
+    run(body())
+
+
+def test_no_login_while_an_order_is_being_judged(certs):
+    async def body():
+        async with Stack(certs) as s:
+            async with s.proxy.placing:
+                with pytest.raises(ConnectionError, match='being judged'):
+                    await s.strategy()
+            s.ib = await s.strategy()
+    run(body())
+
+
+def test_rebuild_counts_executions_that_arrive_during_its_lookups(certs, monkeypatch):
+    async def body():
+        async with Stack(certs) as s:
+            t = s.ib.placeOrder(*entry(5000, 4990, 1, 3.5))
+            await s.settle()
+            oid, ex = t.order.orderId, s.ex
+        lookup, filled = proxy_module.Proxy.lookup, []
+
+        async def fill_during_lookup(proxy, con_ids):
+            if not filled:
+                filled.append(1)
+                proxy.ib.client.fill(oid, 1, -3.5)
+                await asyncio.sleep(0.05)
+            await lookup(proxy, con_ids)
+        monkeypatch.setattr(proxy_module.Proxy, 'lookup', fill_during_lookup)
+        async with Stack(certs, exchange=ex) as s2:
+            assert filled and s2.proxy.book.open == {(5000, 4990): [1, 1]}
+    run(body())
+
+
 def test_a_proxy_with_another_certificate_is_not_trusted(certs):
     async def body():
         async with Stack(certs) as s:

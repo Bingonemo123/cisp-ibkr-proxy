@@ -42,7 +42,7 @@ reports no USD value, and every opening order is then refused.
 Everything else is refused. That includes other products, market orders, naked options, other accounts, market data,
 and any other API request. IBKR's API cannot move money, so neither can the proxy.
 
-The rules are in [cisp_ibkr_proxy/rules.py](cisp_ibkr_proxy/rules.py) (about 220 lines). [SECURITY.md](SECURITY.md) lists what
+The rules are in [cisp_ibkr_proxy/rules.py](cisp_ibkr_proxy/rules.py) (about 240 lines). [SECURITY.md](SECURITY.md) lists what
 a compromised strategy server could still do, and the order in which to read the code.
 
 ## Setup (about 15 minutes)
@@ -75,14 +75,15 @@ is the safer choice.
 3. Settings and password:
 
    ```sh
-   cp .env.example .env          # fill in TWS_USERID, ACCOUNT, MAX_CONTRACTS
+   cp .env.example .env          # fill in TWS_USERID, ACCOUNT, MAX_CONTRACTS (live: also TRADING_MODE=live, IB_PORT=4003)
    mkdir -p secrets data && sudo chown 10001 data
    read -rs PW && printf '%s' "$PW" > secrets/ib_password.txt && unset PW    # type the password, then Enter
    chmod 600 secrets/ib_password.txt && sudo chown 1000 secrets/ib_password.txt   # the gateway runs as uid 1000
    ```
 
 4. Check, then start. `check` connects once and prints the account, its net liquidation value and today's limits. It
-   places nothing. It uses the proxy's client id, so run it while the proxy is stopped.
+   places nothing. It uses the proxy's client id, so run it while the proxy is stopped. A good check prints a line
+   with `"event": "check"`, the account and `day_cap_dollars`; otherwise it says what failed.
 
    ```sh
    docker compose build                     # the proxy's image, from this checkout
@@ -99,7 +100,7 @@ is the safer choice.
 | What | How |
 | --- | --- |
 | See what the proxy did | `docker compose logs -f proxy`, or `data/proxy.jsonl` (one JSON line per event; every refused order is a `REFUSED` line with the reason) |
-| Stop new positions, keep closes | `touch data/closing-only` (remove the file to allow opens again) |
+| Stop new positions, keep closes | `sudo touch data/closing-only` (`sudo rm data/closing-only` allows opens again) |
 | Stop everything | `docker compose down`. Orders already working stay at IBKR; cancel them in TWS or the IBKR app if you want them gone. |
 | Update | `git pull && docker compose build && docker compose up -d`, outside market hours |
 
@@ -120,7 +121,7 @@ highest one used (a request the proxy does not offer raises after ib_async has t
 ## Tests
 
 ```sh
-pip install -r requirements.txt pytest hypothesis mutmut && pytest && mutmut run
+pip install -r requirements.txt && pip install pytest hypothesis mutmut && pytest && mutmut run
 ```
 
 The tests cover the rules, the book, the wire format, and the whole path: a real ib_async client, mutual TLS, the

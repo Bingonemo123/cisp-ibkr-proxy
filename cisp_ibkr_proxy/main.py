@@ -107,6 +107,8 @@ async def check(cfg, log):
     except OSError as e:                  # timed out or refused: no gateway yet, or the client id is taken
         sys.exit(f'check failed ({type(e).__name__}: {e}). The gateway needs about a minute to log in, and a running '
                  f'proxy holds the same client id: stop it first with  docker compose stop proxy')
+    except RuntimeError as e:             # the wrong account, or positions the proxy's orders do not explain
+        sys.exit(f'check failed: {e}')
     lim = proxy.limits()
     log('check', accounts=ib.client.getAccounts(), net_liquidation=proxy.nlv(), day_cap_dollars=round(lim.day_cap),
         opening_allowed_now=lim.opening_allowed, orders_today=len(proxy.book.recs),
