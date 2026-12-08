@@ -16,7 +16,7 @@ import ib_async as ia
 from . import wire
 
 PING = 5            # seconds between pings
-IDLE = 20           # seconds of silence after which the link counts as dead
+IDLE = 60           # seconds of silence after which the link counts as dead (a busy strategy may not read for a while)
 
 
 def tls_context(purpose, cert, key, peer_cert) -> ssl.SSLContext:
@@ -90,14 +90,20 @@ class RemoteClient(ia.Client):
             self._writer = None
 
     def _lost(self, why):
-        """The link died (not a disconnect() of ours): the same steps as ib_async's Client._onSocketDisconnected."""
+        """The link died (not a disconnect() of ours): ib_async's Client._onSocketDisconnected, with one difference.
+        ib_async's wrapper.connectionClosed also emits its process-wide globalErrorEvent, which aborts whatever
+        blocking call the strategy is in on ANY connection.  Here only this connection's own requests fail."""
         was_ready = self.isReady()
         self._logger.error(f'proxy link lost: {why}')
         self.apiError.emit(why)
         self._close()
         self.wrapper.setEventsDone()
         if was_ready:
-            self.wrapper.connectionClosed()
+            error = ConnectionError('Socket disconnect')
+            for future in self.wrapper._futures.values():
+                if not future.done():
+                    future.set_exception(error)
+            self.wrapper.reset()
         self.reset()
         if was_ready:
             self.apiEnd.emit()

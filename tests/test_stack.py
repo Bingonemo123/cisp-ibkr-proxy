@@ -119,6 +119,37 @@ def test_a_new_login_replaces_the_old_one(certs):
     run(body())
 
 
+def test_a_lost_link_fails_only_its_own_requests(certs):
+    """ib_async's own client raises a lost socket in every blocking call of the process (globalErrorEvent); the
+    strategy may be waiting on another connection then.  A lost proxy link must not reach those."""
+    async def body():
+        async with Stack(certs) as s:
+            raised = []
+            ia.util.globalErrorEvent += raised.append
+            try:
+                lost = []
+                s.ib.disconnectedEvent += lambda: lost.append(1)
+                ib2 = await s.strategy()                                # the proxy drops the first link
+                await s.settle()
+                assert lost and not s.ib.isConnected() and raised == []
+                ib2.disconnect()
+            finally:
+                ia.util.globalErrorEvent -= raised.append
+    run(body())
+
+
+def test_a_refused_request_ends_at_once_instead_of_timing_out(certs):
+    async def body():
+        async with Stack(certs) as s:
+            c = ia.Contract(conId=1, symbol='SPX', secType='OPT')
+            c.right = None                                              # not a plain contract: refused
+            t0 = time.monotonic()
+            got = await asyncio.wait_for(s.ib.reqContractDetailsAsync(c), 3)
+            assert got == [] and time.monotonic() - t0 < 1
+            assert s.logged('refused_request')[-1]['op'] == 'reqContractDetails'
+    run(body())
+
+
 # ---------------------------------------------------------------- orders
 def test_entry_goes_through_and_the_strategy_sees_ibkrs_answers_on_its_own_trade(certs):
     async def body():

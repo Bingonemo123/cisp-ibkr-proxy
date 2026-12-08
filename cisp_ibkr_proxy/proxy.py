@@ -37,6 +37,7 @@ CONTRACT_FIELDS = ('conId', 'symbol', 'secType', 'lastTradeDateOrContractMonth',
                    'exchange', 'currency', 'localSymbol', 'tradingClass')
 
 REQ = 'request id'                  # an int in [0, INTERNAL)
+ANSWERED = ('reqExecutions', 'reqContractDetails', 'reqAccountUpdatesMulti')   # requests the strategy waits on by id
 ARGS = {                            # the arguments of every request, as ib_async's Client takes them
     'placeOrder': (int, ia.Contract, ia.Order),
     'cancelOrder': (int, str),                                  # (order id, manualCancelOrderTime)
@@ -276,12 +277,12 @@ class Proxy:
 
     async def handle(self, op, args):
         if op not in ARGS or not args_ok(op, args):
-            self.log('refused_request', op=str(op), args=repr(args))
+            self.refuse_request(op, args)
             return
         acct = self.cfg.account
         if op in ('reqExecutions', 'reqContractDetails', 'reqAccountUpdatesMulti'):
             if args[0] > self.high + SLACK:
-                self.log('refused_request', op=op, why=f'request id more than {SLACK} above the last', args=repr(args))
+                self.refuse_request(op, args, why=f'request id more than {SLACK} above the last')
                 return
             self.high = max(self.high, args[0])
         if op == 'placeOrder':
@@ -290,26 +291,26 @@ class Proxy:
             return
         if op == 'cancelOrder':
             if args[0] not in self.book.recs:
-                self.log('refused_request', op=op, why='not an order of this proxy today', order_id=args[0])
+                self.refuse_request(op, args, why='not an order of this proxy today', order_id=args[0])
                 return
             self.ib.client.cancelOrder(args[0], '')
             self.log('cancel', order_id=args[0])
             return
         if op == 'reqAccountUpdates':
             if args != [True, acct]:                                # the proxy's own account values come from it
-                self.log('refused_request', op=op, args=repr(args))
+                self.refuse_request(op, args)
             else:
                 self._send_account()
             return
         if op == 'reqAccountUpdatesMulti':
             if args[1] != acct:
-                self.log('refused_request', op=op, args=repr(args))
+                self.refuse_request(op, args)
                 return
             self.client_reqs.add(args[0])
             self.multi.add(args[0])
         elif op == 'cancelAccountUpdatesMulti':
             if args[0] not in self.multi:
-                self.log('refused_request', op=op, args=repr(args))
+                self.refuse_request(op, args)
                 return
             self.client_reqs.discard(args[0])
             self.multi.discard(args[0])
@@ -319,7 +320,7 @@ class Proxy:
         elif op == 'reqContractDetails':
             c = plain_contract(args[1])
             if c is None:
-                self.log('refused_request', op=op, args=repr(args))
+                self.refuse_request(op, args)
                 return
             self.client_reqs.add(args[0])
             args = [args[0], c]
@@ -328,6 +329,13 @@ class Proxy:
         elif op == 'reqAllOpenOrders':
             op = 'reqOpenOrders'            # this client's orders only (reqAllOpenOrders lists every client's)
         getattr(self.ib.client, op)(*args)
+
+    def refuse_request(self, op, args, **why):
+        """Log a refused request.  One the strategy waits on by request id is answered with an error, so its call
+        ends at once instead of after its timeout."""
+        self.log('refused_request', op=str(op), args=repr(args), **why)
+        if op in ANSWERED and args and type(args[0]) is int:
+            self._push(['error', wire.enc([args[0], REFUSED, f"proxy refused the request: {why.get('why', op)}", ''])])
 
     def _send_account(self):
         """Answer a strategy's account subscription from the proxy's own.  IBKR sends a subscription's values once per
