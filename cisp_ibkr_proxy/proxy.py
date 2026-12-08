@@ -295,8 +295,11 @@ class Proxy:
             self.ib.client.cancelOrder(args[0], '')
             self.log('cancel', order_id=args[0])
             return
-        if op == 'reqAccountUpdates' and args != [True, acct]:     # the proxy's own account values come from it
-            self.log('refused_request', op=op, args=repr(args))
+        if op == 'reqAccountUpdates':
+            if args != [True, acct]:                                # the proxy's own account values come from it
+                self.log('refused_request', op=op, args=repr(args))
+            else:
+                self._send_account()
             return
         if op == 'reqAccountUpdatesMulti':
             if args[1] != acct:
@@ -325,6 +328,18 @@ class Proxy:
         elif op == 'reqAllOpenOrders':
             op = 'reqOpenOrders'            # this client's orders only (reqAllOpenOrders lists every client's)
         getattr(self.ib.client, op)(*args)
+
+    def _send_account(self):
+        """Answer a strategy's account subscription from the proxy's own.  IBKR sends a subscription's values once per
+        connection and ignores a second request on it, so the strategy's login would wait for its whole timeout."""
+        acct = self.cfg.account
+        for v in self.ib.accountValues(acct):
+            if not v.modelCode:                         # values of reqAccountUpdatesMulti carry a model code
+                self._push(['updateAccountValue', wire.enc([v.tag, v.value, v.currency, acct])])
+        for i in self.ib.portfolio(acct):
+            self._push(['updatePortfolio', wire.enc([i.contract, i.position, i.marketPrice, i.marketValue, i.averageCost,
+                                                     i.unrealizedPNL, i.realizedPNL, acct])])
+        self._push(['accountDownloadEnd', wire.enc([acct])])
 
     # ------------------------------------------------------------------ orders
     async def place(self, order_id, contract, order):

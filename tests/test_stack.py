@@ -4,6 +4,7 @@ import datetime
 import json
 import math
 import ssl
+import time
 from dataclasses import asdict
 
 import ib_async as ia
@@ -51,6 +52,19 @@ def test_login_looks_like_a_gateway_with_one_account(certs):
             assert ('reqAccountUpdates', True, ACCOUNT) in s.gw.requests
             assert all(r[2] == ACCOUNT for r in s.gw.sent('reqExecutions')[1:])  # forced to the account
             assert s.proxy.first_id == s.gw.seq - 1                           # IBKR's next id, handed over
+    run(body())
+
+
+def test_a_second_login_gets_the_account_from_the_proxy_at_once(certs):
+    async def body():
+        async with Stack(certs) as s:
+            t0 = time.monotonic()
+            ib = await s.strategy()             # replaces the first login; IBKR would ignore a second subscription
+            assert time.monotonic() - t0 < 2
+            assert s.gw.sent('reqAccountUpdates') == [('reqAccountUpdates', True, ACCOUNT)]     # the proxy's own only
+            assert [(v.tag, v.value) for v in ib.accountValues()] == [('NetLiquidation', '100000.0')]
+            assert [(p.contract.symbol, p.position, p.account) for p in ib.portfolio()] == [('SPY', 10.0, ACCOUNT)]
+            ib.disconnect()
     run(body())
 
 

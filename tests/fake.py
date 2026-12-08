@@ -51,6 +51,7 @@ class FakeGateway:
         self.lookup_delay = 0       # seconds before contract details come
         self.seq = exchange.next_id
         self.clientId, self.host, self.port = CLIENT_ID, 'fake', 0
+        self.subscribed = False     # to account updates
 
     # -- what ib_async's IB asks of its client
     def isConnected(self):
@@ -205,7 +206,12 @@ class FakeGateway:
 
     def reqAccountUpdates(self, subscribe, account):
         self.requests.append(('reqAccountUpdates', subscribe, account))
+        if self.subscribed:                 # as IBKR: a second subscription on one connection gets no answer at all
+            return
+        self.subscribed = True
         self.later('updateAccountValue', 'NetLiquidation', str(self.ex.nlv), 'USD', account)
+        self.later('updatePortfolio', ia.Contract(secType='STK', conId=756733, symbol='SPY', currency='USD'),
+                   10.0, 600.0, 6000.0, 590.0, 100.0, 0.0, account)
         self.later('updateAccountValue', 'NetLiquidation', '1', 'USD', OTHER_ACCOUNT)
         self.later('accountDownloadEnd', account)
 
