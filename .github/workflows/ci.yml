@@ -36,4 +36,5 @@ jobs:
         with:
           platforms: linux/amd64,linux/arm64
           push: ${{ startsWith(github.ref, 'refs/tags/v') }}
-          tags: ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+          # lower case: ghcr.io refuses capitals, and the GitHub owner name has one
+          tags: ghcr.io/bingonemo123/cisp-ibkr-proxy:${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'ci' }}
