@@ -100,7 +100,7 @@ is the safer choice.
 | See what the proxy did | `docker compose logs -f proxy`, or `data/proxy.jsonl` (one JSON line per event; every refused order is a `REFUSED` line with the reason) |
 | Stop new positions, keep closes | `touch data/closing-only` (remove the file to allow opens again) |
 | Stop everything | `docker compose down`. Orders already working stay at IBKR; cancel them in TWS or the IBKR app if you want them gone. |
-| Update | `git pull && docker compose pull && docker compose up -d` |
+| Update | `git pull && docker compose build && docker compose up -d`, outside market hours |
 
 ## For CISP: connecting the strategy side
 
