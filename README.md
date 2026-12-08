@@ -52,7 +52,7 @@ ports past the host's own firewall (ufw, firewalld), so a rule there does not pr
 provider's firewall, or Docker's `DOCKER-USER` chain:
 
 ```sh
-sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 8443 ! -s STRATEGY-SERVER-IP -j DROP
+sudo iptables -I DOCKER-USER -p tcp -m conntrack ! --ctorigsrc STRATEGY-SERVER-IP --ctorigdstport 8443 -j DROP
 ```
 
 An iptables rule is gone after a reboot, while the containers start again by themselves, so the provider's firewall
