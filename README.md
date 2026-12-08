@@ -55,6 +55,9 @@ provider's firewall, or Docker's `DOCKER-USER` chain:
 sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 8443 ! -s STRATEGY-SERVER-IP -j DROP
 ```
 
+An iptables rule is gone after a reboot, while the containers start again by themselves, so the provider's firewall
+is the safer choice.
+
 1. Get the code:
 
    ```sh
@@ -74,7 +77,8 @@ sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 8443 ! -s STRAT
    ```sh
    cp .env.example .env          # fill in TWS_USERID, ACCOUNT, MAX_CONTRACTS
    mkdir -p secrets data && sudo chown 10001 data
-   printf '%s' 'YOUR-IBKR-PASSWORD' > secrets/ib_password.txt && chmod 600 secrets/ib_password.txt
+   read -rs PW && printf '%s' "$PW" > secrets/ib_password.txt && unset PW    # type the password, then Enter
+   chmod 600 secrets/ib_password.txt && sudo chown 1000 secrets/ib_password.txt   # the gateway runs as uid 1000
    ```
 
 4. Start, then check. `check` connects once and prints the account, its net liquidation value and today's limits. It
