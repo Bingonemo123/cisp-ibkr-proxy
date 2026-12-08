@@ -17,7 +17,7 @@ services:
     logging: {options: {max-size: 10m, max-file: '3'}}
 
   proxy:
-    image: ghcr.io/bingonemo123/cisp-ibkr-proxy:v0.1.0
+    image: cisp-ibkr-proxy:local       # built here from this checkout (docker compose build)
     build: .
     restart: always
     depends_on: [ib-gateway]

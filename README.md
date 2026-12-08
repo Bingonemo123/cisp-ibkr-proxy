@@ -85,6 +85,7 @@ is the safer choice.
    places nothing. It uses the proxy's client id, so run it while the proxy is stopped.
 
    ```sh
+   docker compose build                     # the proxy's image, from this checkout
    docker compose up -d ib-gateway          # then wait about a minute for the login
    docker compose run --rm proxy check
    docker compose up -d
