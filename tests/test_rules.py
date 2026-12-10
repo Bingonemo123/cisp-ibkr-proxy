@@ -345,6 +345,7 @@ def test_a_spread_already_closed_does_not_lower_what_a_buy_back_may_pay():
     v = judge(*single_close(5000, 1, 20.5), pairs=pairs, shorts=shorts)
     assert v == rules.refuse('a close may not pay 20.5, more than the width 20')
     halfway = {(5000, 4990): 0, (5000, 4980): 0}                         # no spread open in full: the narrowest
+    assert judge(*single_close(5000, 1, 10.0), pairs=halfway, shorts=shorts).ok
     assert not judge(*single_close(5000, 1, 12.0), pairs=halfway, shorts=shorts).ok
 
 

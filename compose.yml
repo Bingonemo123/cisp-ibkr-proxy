@@ -14,6 +14,16 @@ services:
       RELOGIN_AFTER_TWOFA_TIMEOUT: "yes"
       AUTO_RESTART_TIME: "11:59 PM"
     secrets: [ib_password]
+    volumes:
+      - type: bind
+        source: ./gateway-watchdog.sh
+        target: /gateway-watchdog.sh
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:                       # also restarts a gateway whose login hangs; see the script
+      test: ["CMD", "bash", "/gateway-watchdog.sh"]
+      interval: 1m
+      retries: 5
     logging: {options: {max-size: 10m, max-file: '3'}}
 
   proxy:

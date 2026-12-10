@@ -8,7 +8,7 @@ they can only:
 - **Open credit spreads** on SPXW options expiring today. This works only inside the opening windows, with the
   closing-only switch off, and within `MAX_CONTRACTS` per order. Together, the day's opens can lose at most `DAY_CAP`
   of the account's value when the proxy first sees it that day. The worst they can do is lose up to that cap each
-  day, until you notice. You can stop it at once with `touch data/closing-only` or `docker compose down`.
+  day, until you notice. You can stop it at once with `sudo touch data/closing-only` or `docker compose down`.
 - **Close spreads the proxy opened**, at any time. A close may pay at most the spread's width, the most the spread can
   be worth at expiry: a whole spread for its width, or the sold option alone for the narrowest width among the
   spreads that sold it. So a close can never cost more than the day cap already counted for the open (the width less
@@ -24,7 +24,10 @@ They cannot:
 - trade anything else, or make any order other than a DAY limit order;
 - sell an option the spread does not cover, trade another account, or change account settings;
 - move money: the IBKR API has no such request;
-- see the IBKR login. It is used only by IB Gateway, on this server.
+- see the IBKR login. It is used only by IB Gateway, on this server;
+- restart the gateway or run anything on this server. The script that restarts a hung gateway
+  ([gateway-watchdog.sh](gateway-watchdog.sh)) runs inside the gateway's own container, takes no input from the
+  network and has no access to Docker.
 
 The proxy checks each order against IBKR's own description of every contract. It looks the contract up itself and
 never trusts the order's own description. It then sends a new order built only from the fields it checked, so no
@@ -44,6 +47,8 @@ of importance:
    callbacks.
 5. [cisp_ibkr_proxy/server.py](cisp_ibkr_proxy/server.py) and [cisp_ibkr_proxy/client.py](cisp_ibkr_proxy/client.py): the TLS link.
    The strategy side uses `client.py`; your server uses only its TLS settings and timings.
+6. [gateway-watchdog.sh](gateway-watchdog.sh), about 35 lines of shell: restarts a gateway whose login hangs. It runs
+   in the gateway's container, where the IBKR password is also readable.
 
 ## Connection
 

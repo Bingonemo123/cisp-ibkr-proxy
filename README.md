@@ -79,6 +79,7 @@ is the safer choice.
    mkdir -p secrets data && sudo chown 10001 data
    read -rs PW && printf '%s' "$PW" > secrets/ib_password.txt && unset PW    # type the password, then Enter
    chmod 600 secrets/ib_password.txt && sudo chown 1000 secrets/ib_password.txt   # the gateway runs as uid 1000
+   chmod 755 gateway-watchdog.sh                                                  # and must be able to read this
    ```
 
 4. Check, then start. `check` connects once and prints the account, its net liquidation value and today's limits. It
@@ -95,6 +96,22 @@ is the safer choice.
    A live account asks for IBKR's two-factor approval on your phone at the first login and about once a week after
    that.
 
+## If the gateway's login hangs
+
+The gateway restarts itself every night at 23:59 New York time. Sometimes IBKR refuses the saved session, and the
+gateway then waits on an error message. [gateway-watchdog.sh](gateway-watchdog.sh) checks once a minute, inside the
+gateway's container, whether the gateway is logged in. After 15 minutes without a login it restarts the container,
+and the gateway logs in anew. If that does not help, it tries again after one more hour and a last time after four
+more hours, then stops, so that a wrong password is not sent to IBKR over and over. You then need to look at
+`docker compose logs ib-gateway` and, once the cause is fixed, run
+`docker compose up -d --force-recreate ib-gateway`.
+
+On a live account a login with the password needs your approval on the phone. After such a restart the gateway stays
+offline, and the phone asks again every few minutes, until you approve it.
+
+`docker compose ps` shows the gateway as `healthy` while it is logged in, and `unhealthy` after about five minutes
+without a login.
+
 ## Day to day
 
 | What | How |
@@ -102,7 +119,7 @@ is the safer choice.
 | See what the proxy did | `docker compose logs -f proxy`, or `data/proxy.jsonl` (one JSON line per event; every refused order is a `REFUSED` line with the reason) |
 | Stop new positions, keep closes | `sudo touch data/closing-only` (`sudo rm data/closing-only` allows opens again) |
 | Stop everything | `docker compose down`. Orders already working stay at IBKR; cancel them in TWS or the IBKR app if you want them gone. |
-| Update | `git pull && docker compose build && docker compose up -d`, outside market hours |
+| Update | `git pull && docker compose build && docker compose up -d`, outside market hours. When the gateway's settings or its watchdog changed, also `docker compose up -d --force-recreate ib-gateway`; a live account then asks for your approval on the phone. |
 
 ## For CISP: connecting the strategy side
 
