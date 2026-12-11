@@ -16,11 +16,13 @@ class Container:
         self.now = self.started = 1_000_000
         self.state, self.net = tmp_path / 'state', tmp_path / 'net'
         self.log, self.kills, self.session = tmp_path / 'log', tmp_path / 'kills', tmp_path / 'autorestart'
+        self.refused = tmp_path / 'refused'
         self.listening()
         text = SCRIPT
         for old, new in (('/tmp/gateway-watchdog', str(self.state)), ('/proc/net/tcp /proc/net/tcp6', str(self.net)),
                          ('>/proc/1/fd/1', f'>>{self.log}'), ('$(date +%s)', '$NOW'), ('$(ps -o etimes= -p 1)', '$UP'),
                          ('/home/ibgateway/Jts/*/autorestart', str(self.session)),
+                         ('/home/ibgateway/Jts/loginFailFrequency.txt', str(self.refused)),
                          ('pkill -KILL -f ibcstart.sh', f'cat {self.state} >>{self.kills}')):
             assert text.count(old) == 1, old
             text = text.replace(old, new)
@@ -94,6 +96,22 @@ def test_the_second_restart_drops_the_saved_session(box):
     box.session.write_text('')
     assert box.run(70) == [15] and box.session.exists()
     assert box.run(10) == [5] and not box.session.exists()
+
+
+def test_an_open_port_is_no_login_once_ibkr_refused_it(box):
+    box.listening((4002, '0A'))
+    assert box.check().returncode == 0
+    box.refused.write_text('1796966123542\n1\n')
+    box.session.write_text('')
+    assert box.run(20) == [15]
+    assert not box.session.exists()     # the refused session is not tried again
+    box.refused.unlink()                # the gateway does this at the next good login
+    assert box.check().returncode == 0 and not box.state.exists()
+
+
+def test_a_password_refused_every_time_is_tried_three_times(box):
+    box.refused.write_text('1796966123542\n1\n')
+    assert box.run(24 * 60) == [15, 75, 315]
 
 
 def test_a_nightly_restart_is_left_alone(box):

@@ -98,8 +98,8 @@ is the safer choice.
 
 ## If the gateway's login hangs
 
-The gateway restarts itself every night at 23:59 New York time. Sometimes IBKR refuses the saved session, and the
-gateway then waits on an error message. [gateway-watchdog.sh](gateway-watchdog.sh) checks once a minute, inside the
+The gateway restarts itself every night at 23:59 New York time. Sometimes IBKR refuses the saved session, at once or
+when the gateway reconnects about a quarter of an hour later, and the gateway then waits on an error message. [gateway-watchdog.sh](gateway-watchdog.sh) checks once a minute, inside the
 gateway's container, whether the gateway is logged in. After 15 minutes without a login it restarts the container,
 and the gateway logs in anew. If that does not help, it tries again after one more hour and a last time after four
 more hours, then stops, so that a wrong password is not sent to IBKR over and over. You then need to look at
