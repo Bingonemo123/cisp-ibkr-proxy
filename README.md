@@ -17,8 +17,9 @@ CISP strategy server ──TLS (both sides show a certificate)──> proxy ─�
   - the time is inside an opening window (default 13:29:30–13:32:00 and 13:59:30–14:02:00, New York time);
   - the closing-only switch is off;
   - the order is at most `MAX_CONTRACTS` contracts;
-  - today's opens together could lose at most `DAY_CAP` (default 15 %) of the account's net liquidation value when the
-    proxy first sees it that day, and stay within the optional `LOSS_BUDGET`.
+  - today's opens together could lose at most `DAY_CAP` (default 15 %) of the account's net liquidation value, and stay
+    within the optional `LOSS_BUDGET`. The value is taken once a day, and again when the proxy reconnects to the
+    gateway.
 
   An opening order still working at the end of a window is cancelled by the proxy (the cancel is sent again until
   IBKR confirms it).
@@ -65,7 +66,8 @@ is the safer choice.
    ```
 
 2. Make the proxy's certificate and send `certs/proxy.pem` to CISP. It is public, so email is fine. Keep
-   `certs/proxy.key` on this server. Put the `strategy.pem` you receive from CISP into `certs/`.
+   `certs/proxy.key` on this server. Put the `strategy.pem` you receive from CISP into `certs/`. Certificates last two
+   years; make and exchange new ones before that, or the strategy can no longer connect, not even to close.
 
    ```sh
    ./make-cert.sh proxy
@@ -98,12 +100,12 @@ is the safer choice.
 
 ## If the gateway's login hangs
 
-The gateway restarts itself every night at 23:59 New York time. Sometimes IBKR refuses the saved session, at once or
-when the gateway reconnects about a quarter of an hour later, and the gateway then waits on an error message. [gateway-watchdog.sh](gateway-watchdog.sh) checks once a minute, inside the
-gateway's container, whether the gateway is logged in. After 15 minutes without a login it restarts the container,
-and the gateway logs in anew. If that does not help, it tries again after one more hour and a last time after four
-more hours, then stops, so that a wrong password is not sent to IBKR over and over. You then need to look at
-`docker compose logs ib-gateway` and, once the cause is fixed, run
+The gateway restarts itself every night at 23:59 New York time. Sometimes IBKR refuses its saved session, then or when
+it reconnects about 15 minutes later, and the gateway waits on an error message.
+[gateway-watchdog.sh](gateway-watchdog.sh) checks once a minute, inside the gateway's container, whether the gateway
+is logged in. After 15 minutes without a login it restarts the container, and the gateway logs in anew. If that does
+not help, it tries again after one more hour and a last time after four more, then stops, so that a wrong password is
+not sent to IBKR over and over. Then look at `docker compose logs ib-gateway` and, once the cause is fixed, run
 `docker compose up -d --force-recreate ib-gateway`.
 
 On a live account a login with the password needs your approval on the phone. After such a restart the gateway stays
@@ -136,6 +138,8 @@ requests wait. Ids must follow one another as ib_async hands them out: each orde
 highest one used (a request the proxy does not offer raises after ib_async has taken its id, so avoid many of those).
 
 ## Tests
+
+With Python 3.12:
 
 ```sh
 pip install -r requirements.txt && pip install pytest hypothesis mutmut && pytest && mutmut run

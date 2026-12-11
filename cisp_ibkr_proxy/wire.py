@@ -1,6 +1,6 @@
 """The wire format between the strategy server and the proxy: one JSON object per line, over mutual TLS.
 
-    strategy -> proxy   {"op": "hello", "version": 1}
+    strategy -> proxy   {"op": "hello", "version": 1, "client_id": 45}
                         {"op": "<ib_async Client request name>", "args": [...]}      only the names in OPS
     proxy -> strategy   {"hello": {...}}                                             answer to hello
                         {"cb": [["<ib_async Wrapper callback name>", [...]], ...]}   only the names in CALLBACKS;

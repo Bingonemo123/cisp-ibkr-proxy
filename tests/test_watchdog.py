@@ -66,7 +66,7 @@ def test_logged_in(box, port):
     assert not box.killed and not box.state.exists()
 
 
-@pytest.mark.parametrize('row', [(4003, '0A'), (4002, '01'), (4002, '06')])     # a forwarder, a connection, a closed one
+@pytest.mark.parametrize('row', [(4003, '0A'), (4002, '01'), (4002, '06')])    # a forwarder, a connection, a closed one
 def test_only_a_listening_api_port_counts(box, row):
     box.listening(row)
     r = box.check()
@@ -106,12 +106,27 @@ def test_an_open_port_is_no_login_once_ibkr_refused_it(box):
     assert box.run(20) == [15]
     assert not box.session.exists()     # the refused session is not tried again
     box.refused.unlink()                # the gateway does this at the next good login
-    assert box.check().returncode == 0 and not box.state.exists()
+    assert box.check().returncode == 0
 
 
-def test_a_password_refused_every_time_is_tried_three_times(box):
+def test_a_login_refused_every_time_is_tried_three_times(box):
+    box.listening((4002, '0A'))
     box.refused.write_text('1796966123542\n1\n')
     assert box.run(24 * 60) == [15, 75, 315]
+
+
+def test_logins_that_are_soon_refused_again_do_not_start_the_count_again(box):
+    box.listening((4002, '0A'))
+    for _ in range(11 * 60 // 21):      # 11 hours of: logged in for a minute, then refused for 20
+        assert box.check().returncode == 0
+        box.now += MINUTE
+        box.refused.write_text('1796966123542\n1\n')
+        box.run(20)
+        box.refused.unlink()
+    assert box.killed == 1              # the second restart waits an hour without a login
+    box.check()
+    box.refused.write_text('1796966123542\n1\n')
+    assert box.run(24 * 60) == [60, 300]
 
 
 def test_a_nightly_restart_is_left_alone(box):
@@ -122,12 +137,14 @@ def test_a_nightly_restart_is_left_alone(box):
     assert box.run(15) == []            # the wait started again
 
 
-def test_a_login_starts_the_count_again(box):
-    assert len(box.run(24 * 60)) == 3
+@pytest.mark.parametrize('hours, restarts', [(12, [15]), (11.9, [])])
+def test_a_login_12_hours_after_the_restart_starts_the_count_again(box, hours, restarts):
+    assert box.run(16) == [15]
+    box.now = box.started + int(hours * 60) * MINUTE
     box.listening((4002, '0A'))
-    box.check()
+    assert box.check().returncode == 0
     box.listening()
-    assert box.run(20) == [15]
+    assert box.run(20) == restarts
 
 
 def test_time_while_the_container_was_stopped_does_not_count(box):

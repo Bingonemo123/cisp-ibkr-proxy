@@ -122,7 +122,3 @@ def main(argv=sys.argv[1:]):
         sys.exit(__doc__)
     cfg = Config.from_env()
     asyncio.run((run if cmd == 'run' else check)(cfg, make_log(cfg.log_file)))
-
-
-if __name__ == '__main__':
-    main()

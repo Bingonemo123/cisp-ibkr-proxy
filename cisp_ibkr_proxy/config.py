@@ -1,4 +1,4 @@
-"""Settings, all from environment variables (the .env file of compose.yml).  See .env.example for each one."""
+"""Settings, all from environment variables.  .env.example explains those to fill in; the others have defaults."""
 import datetime
 import os
 from dataclasses import dataclass

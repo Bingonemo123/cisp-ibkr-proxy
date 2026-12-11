@@ -7,8 +7,6 @@ import pytest
 from cisp_ibkr_proxy import rules
 from helpers import (ACCOUNT, LIMITS, OPTIONS, TODAY, bag, combo_close, entry, lmt, opt, single, single_close)
 
-NO_BOOK = ({}, {})
-
 
 def judge(contract, order, pairs=None, shorts=None, committed=0.0, limits=LIMITS, options=OPTIONS):
     return rules.judge(contract, order, options, pairs or {}, shorts or {}, committed, limits)
